@@ -61,8 +61,9 @@ tooltips kept to the fewest sentences that do the job.
 
 ## Deploy
 
-Push to `main` = production deploy (GitHub Action → Hetzner box shared with ens8004.xyz →
-systemd `adapter-indexer@<instance>` + Caddy). One static build; the app picks its site from
+A deploy is started by hand: run the Deploy workflow on `main` (a push only runs the checks).
+It goes GitHub Action → Hetzner box shared with ens8004.xyz →
+systemd `adapter-indexer@<instance>` + Caddy. One static build; the app picks its site from
 the hostname (`lib/chain.ts`): adapterscan.com is the multichain explorer (rows carry their
 `chain`, links and writes use the record's chain), testnet.adapterscan.com is Sepolia alone. Instances: `@sepolia` (8788) and `@hub` (8792, the mainnets in one process, serving
 the apex and each chain's own hostname) - the per-chain `@robinhood`/`@base` units are retired by

@@ -45,6 +45,8 @@ export interface ChainStatus {
 export interface RuntimeOptions extends ChainInfo {
   offline?: boolean;
   enrichmentMode?: "off" | "events" | "bulk";
+  /** Out-of-date cards read again per hour in `events` mode (views.ts backfillPerHour); 0 is off. */
+  cardBackfillPerHour?: number;
   timestampBackfill?: boolean;
   beforeSync?: () => Promise<void>;
   rpcBudget?: () => ReturnType<RpcBudget["snapshot"]>;
@@ -114,7 +116,7 @@ export class ChainRuntime implements ChainInfo {
     // Chain facts around each identity are read by this worker, never on a request, and kept in the
     // network's SQLite file beside the event log so a restart starts warm.
     this.advisories = new AdvisoryStore(o.log?.connection ?? null);
-    this.views = new ViewCache(o.store, o.client, { ...(this.enrichmentMode === "events" ? { eventOnly: true, batch: 10, concurrency: 1, gapMs: 1000 } : {}), canReadRpc: () => this.enrichmentMode !== "off" && this.canReadRpc("enrichment"), log: (line) => this.say(line) }, this.advisories);
+    this.views = new ViewCache(o.store, o.client, { ...(this.enrichmentMode === "events" ? { eventOnly: true, batch: 10, concurrency: 1, gapMs: 1000, backfillPerHour: o.cardBackfillPerHour ?? 0 } : {}), canReadRpc: () => this.enrichmentMode !== "off" && this.canReadRpc("enrichment"), log: (line) => this.say(line) }, this.advisories);
     if (o.ingester) this.watcher = new CollectionWatcher(o.store, o.client, this.advisories, { log: (line) => this.say(line) });
     if (this.offline) this.state = "paused";
     else if (!o.ingester) this.state = "live"; // a store fed by someone else (tests): nothing to sync

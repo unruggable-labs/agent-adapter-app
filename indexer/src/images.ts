@@ -46,10 +46,26 @@ export interface AgentService {
 const TOKEN_URI_ABI = [{ type: "function", name: "tokenURI", stateMutability: "view", inputs: [{ type: "uint256" }], outputs: [{ type: "string" }] }] as const;
 const URI_ABI = [{ type: "function", name: "uri", stateMutability: "view", inputs: [{ type: "uint256" }], outputs: [{ type: "string" }] }] as const;
 
-/** What a card is resolved from. A record whose key changed (a new agent URI) has a stale card.
- *  The leading version is bumped when what a card holds changes, so every stored card is read again. */
+/**
+ * Bumped when what a card holds changes (4: the registration file's services). A card an earlier
+ * version stored is out of date, not wrong: it is still shown, and read again when its profile is
+ * viewed or the slow backfill reaches it (views.ts) - a new version never sweeps the registry.
+ */
+export const CARD_VERSION = 4;
+
+const recordPart = (id: IdentityState) => `${id.boundAddress}:${id.tokenId}:${id.standard}:${id.agentURI ?? ""}:${id.agentIds.at(-1) ?? ""}`;
+
+/** What a card is resolved from, and the version that read it. A record whose key changed (a new
+ *  agent URI, a newer version) has a card to read again. */
 export function cardKey(id: IdentityState): string {
-  return `3:${id.boundAddress}:${id.tokenId}:${id.standard}:${id.agentURI ?? ""}:${id.agentIds.at(-1) ?? ""}`;
+  return `${CARD_VERSION}:${recordPart(id)}`;
+}
+
+/** The stored key describes this record as it is now, whichever version read it (the shape is the
+ *  same from 3 on): its stored URIs still hold, so reading it again needs no chain read. */
+export function sameRecord(key: string, id: IdentityState): boolean {
+  const colon = key.indexOf(":");
+  return Number(key.slice(0, colon)) >= 3 && key.slice(colon + 1) === recordPart(id);
 }
 
 /** Read the card from the chain and the web, now. The view worker's call; never a request's.

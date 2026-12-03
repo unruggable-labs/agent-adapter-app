@@ -110,6 +110,9 @@ export interface Identity {
   /** The live agent (the newest registration) and the ones it superseded. Older indexers omit them. */
   agentId?: string | null;
   supersededAgentIds?: string[];
+  /** Where the card stands: `updating` - an out-of-date card is being read again now; `waiting` -
+   *  out of date and not being read yet. Older indexers omit it. */
+  cardStatus?: "current" | "updating" | "waiting";
   /** The live agent's URI and wallet as the ERC-8004 registry has them; null with no agent.
    *  Older indexers omit it. */
   registry?: { agentURI: string | null; agentWallet: Address | null; metadata?: Record<string, Hex>; registeredBy?: Address | null } | null;

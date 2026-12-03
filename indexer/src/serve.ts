@@ -145,6 +145,14 @@ function enrichmentMode(): "off" | "events" | "bulk" {
   return mode;
 }
 
+/** Out-of-date cards read again per hour, per chain, when the worker is idle. Off unless set. */
+function cardBackfillPerHour(): number {
+  const raw = process.env.CARD_BACKFILL_PER_HOUR ?? "0";
+  const n = Number(raw);
+  if (raw.trim() === "" || !Number.isFinite(n) || n < 0) throw new Error(`CARD_BACKFILL_PER_HOUR must be a number of cards per hour, 0 or more (got "${raw}")`);
+  return n;
+}
+
 /** One chain up to the point of serving: the RPC checked, the stored log folded. Its first sync starts with the server. */
 async function boot(name: NetworkName, fromBlock: bigint, dataDir: string, budget: RpcBudget): Promise<ChainRuntime> {
   const net = NETWORKS[name];
@@ -173,6 +181,7 @@ async function boot(name: NetworkName, fromBlock: bigint, dataDir: string, budge
     log,
     pollMs: Math.max(60_000, net.pollMs),
     enrichmentMode: enrichmentMode(),
+    cardBackfillPerHour: cardBackfillPerHour(),
     timestampBackfill: process.env.BACKFILL_TIMESTAMPS === "1",
     beforeSync: () => preflight(client, net.chainId),
     // A full-history verification is expensive maintenance, never an automatic startup job.

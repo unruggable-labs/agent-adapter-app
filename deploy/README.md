@@ -100,7 +100,9 @@ for days, Ethereum's catch-up needs a `MAINNET_RPC_URL` with archive access.
 
 ## Deploys
 
-Every push to `main` triggers `.github/workflows/deploy.yml`:
+A deploy is started by hand: run the Deploy workflow (`.github/workflows/deploy.yml`,
+`workflow_dispatch`) on `main`. A push only runs the checks (`verify.yml`), which the deploy
+runs again first. It then does this:
 ssh in as `deploy`, pull, `npm ci` + build, restart the indexer instances
 (allowed passwordlessly via `/etc/sudoers.d/adapter`), health-check the APIs.
 Repo settings carry `DEPLOY_HOST` / `DEPLOY_USER` (variables) and
@@ -157,8 +159,15 @@ Legacy ledger usage is migrated without refunding spent requests.
 `ENRICHMENT_MODE=events` enables only new/changed records, with a small single worker.
 `bulk` explicitly enables registry-wide enrichment; keep it off during recovery. Successful
 metadata URI lookups are persisted additively with cards, so later document reads reuse those
-URIs instead of repeating RPC calls. Existing cards are retained during this migration; there
-is no cache-version bump or automatic full-registry rebuild. Startup chain validation runs
+URIs instead of repeating RPC calls.
+
+A change to what a card holds bumps `CARD_VERSION` (`indexer/src/images.ts`). Cards an earlier
+version stored are out of date, not dropped: they are still shown, and nothing sweeps them. A view
+of a profile queues one read of its card (the API marks the record `cardStatus: "updating"` and
+the page says so), and `CARD_BACKFILL_PER_HOUR` reads the rest slowly while the worker is idle -
+that many cards an hour per chain, newest first, 0 or unset for none. A card with its URIs stored
+costs no chain read; one stored before 3 Nov 2026 has none and costs up to two (token URI,
+registry URI). Both stay inside the enrichment allowance. Startup chain validation runs
 in the background, so an RPC outage leaves the stored-data API available.
 
 `RPC_MIN_GAP_MS` paces each chain's requests at most one per that many milliseconds (default 0,

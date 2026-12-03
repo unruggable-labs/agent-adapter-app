@@ -66,6 +66,7 @@ export function IdentityPage({ ubid }: { ubid: string }) {
           </div>
           <p className="t3 small" style={{ margin: 0 }}><Ubid value={id.ubid} /></p>
           {id.card?.agentMetadataPending && <p className="t3 small" style={{ margin: 0 }}>Agent metadata is temporarily unavailable. Retrying shortly.</p>}
+          {id.cardStatus === "updating" && !id.card?.agentMetadataPending && <p className="t3 small row" style={{ margin: 0, gap: 6 }}><Spinner /> Updating this profile. It takes a few seconds.</p>}
           {id.card?.name && id.card.name !== displayName(id) && (
             <p className="t2 small" style={{ margin: 0 }}>{id.card.name}<span className="t3"> · from the {id.card.source === "token" ? "token's" : "agent card's"} metadata</span></p>
           )}
@@ -147,7 +148,9 @@ export function IdentityPage({ ubid }: { ubid: string }) {
                   <span className="mono">{id.agentURI ?? id.registry?.agentURI}</span>
                   {!id.agentURI && <Badge tip="Set on the ERC-8004 registry when the agent was registered. The record has no URI of its own.">from the registry</Badge>}
                 </span>
-              ) : <span className="t3">not set</span>}
+              ) : id.agentIds.length > 0 && id.cardStatus === "updating" ? <span className="t3">checking the registry…</span>
+                : id.agentIds.length > 0 && id.cardStatus === "waiting" ? <span className="t3">not read yet</span>
+                : <span className="t3">not set</span>}
             </dd>
             <dt>Agent wallet</dt>
             <dd>

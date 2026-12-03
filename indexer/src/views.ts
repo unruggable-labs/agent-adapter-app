@@ -2,7 +2,7 @@ import { withRpcPurpose, withRpcWorkload } from "./rpc-budget.js";
 import type { Address, Hex, PublicClient } from "viem";
 import { AdvisoryStore, type CardFact, type ContractFacts, type HolderFact, type TxRefFact } from "./advisories.js";
 import { collectionFor, type Collection } from "./collection.js";
-import { cardKey, resolveCardDetails, type Card, contractAnswered } from "./images.js";
+import { cardKey, resolveCardDetails, sameRecord, type Card, contractAnswered } from "./images.js";
 import { contractName, labelsFrom } from "./names.js";
 import { shownPicture, warmPictures } from "./pictures.js";
 import type { IdentityState, ProjectionStore } from "./projection.js";
@@ -64,6 +64,11 @@ export interface ViewWorkerOptions {
   /** After the RPC fails a read (rate limit, timeout), wait this long before trying that record again. */
   retryMs: number;
   tickMs: number;
+  /**
+   * Event-only mode: out-of-date cards read again per hour when the worker has nothing else to do,
+   * newest first, one at a time. 0 is off - then only a view of the profile reads one again.
+   */
+  backfillPerHour: number;
   log: (line: string) => void;
 }
 
@@ -105,7 +110,7 @@ export class ViewCache {
     opts: Partial<ViewWorkerOptions> = {},
     advisories?: AdvisoryStore,
   ) {
-    this.opts = { eventOnly: false, canReadRpc: () => true, concurrency: 2, batch: 100, gapMs: 250, staleMs: 24 * 60 * 60_000, missStaleMs: 6 * 60 * 60_000, txRefBatch: 20, retryMs: 2 * 60_000, tickMs: 1000, log: () => {}, ...opts };
+    this.opts = { eventOnly: false, canReadRpc: () => true, concurrency: 2, batch: 100, gapMs: 250, staleMs: 24 * 60 * 60_000, missStaleMs: 6 * 60 * 60_000, txRefBatch: 20, retryMs: 2 * 60_000, tickMs: 1000, backfillPerHour: 0, log: () => {}, ...opts };
     this.advisories = advisories ?? new AdvisoryStore();
     if (this.opts.eventOnly) this.initialKeys = new Map([...this.store.identities.values()].map((id) => [id.ubid, cardKey(id)]));
     for (const id of this.store.identities.values()) if (this.advisories.card(id.ubid)?.card?.agentMetadataPending) this.pendingCards.add(id.ubid);
@@ -186,7 +191,32 @@ export class ViewCache {
 
   /** Enqueue only; API requests still perform no RPC or metadata reads. */
   requestCardRefresh(id: IdentityState): void {
-    if ((!this.opts.eventOnly || this.eventEligible(id) || this.httpRefreshEligible(id)) && this.requestedCards.size < 100 && !this.inflight.has(id.ubid) && this.cardDue(id, Date.now())) this.requestedCards.add(id.ubid);
+    if (this.requestable(id) && this.requestedCards.size < 100 && !this.inflight.has(id.ubid) && this.cardDue(id, Date.now())) this.requestedCards.add(id.ubid);
+  }
+
+  /** Event-only mode reads a viewed record's card where an event would have, where only the
+   *  document needs fetching again, or where the card is out of date. */
+  private requestable(id: IdentityState): boolean {
+    return !this.opts.eventOnly || this.eventEligible(id) || this.httpRefreshEligible(id) || this.cardOutdated(id);
+  }
+
+  /**
+   * No card yet, or one an earlier version of the reader stored (images.ts CARD_VERSION). It is
+   * shown as it is. Nothing sweeps these: a view of the profile queues one read, and the slow
+   * backfill takes the rest where it is switched on.
+   */
+  private cardOutdated(id: IdentityState): boolean {
+    return this.advisories.card(id.ubid)?.key !== cardKey(id);
+  }
+
+  /**
+   * Where the record's card stands, for the page to say so: `current`; `updating` - out of date and
+   * queued or being read now; `waiting` - out of date and not being read (nobody asked, the queue
+   * is full, or the RPC allowance is spent).
+   */
+  private cardStatus(id: IdentityState): "current" | "updating" | "waiting" {
+    if (!this.cardOutdated(id)) return "current";
+    return this.timer !== null && this.opts.canReadRpc() && (this.requestedCards.has(id.ubid) || this.inflight.has(id.ubid)) ? "updating" : "waiting";
   }
 
   /** The stored card for a record, stale or not. */
@@ -242,6 +272,7 @@ export class ViewCache {
       // it once the worker has saved one (pictures.ts).
       image: shownPicture(card?.image ?? c?.collection?.image ?? null),
       card,
+      cardStatus: this.cardStatus(id),
       collection: c?.collection ? { ...c.collection, image: shownPicture(c.collection.image) } : null,
       standardName: STANDARD_NAMES[id.standard],
       currentControllerHolder: this.holder(id),
@@ -311,7 +342,8 @@ export class ViewCache {
     const cardIds = ids.filter((id) => everything || this.cardDue(id, now));
     const sourcesOf = (id: IdentityState) => {
       const had = this.advisories.card(id.ubid);
-      return !everything && !this.dirty.cards.has(id.ubid) && had?.key === cardKey(id) ? had.sources : undefined;
+      // An earlier version's card of the same record: its URIs still hold, so only the document is fetched.
+      return !everything && !this.dirty.cards.has(id.ubid) && had && sameRecord(had.key, id) ? had.sources : undefined;
     };
     const registry = cardIds.some((id) => id.agentURI === null && id.agentIds.length > 0 && !(sourcesOf(id) && "agentUri" in sourcesOf(id)!)) ? await this.registry() : null;
     const now2 = Date.now();
@@ -328,7 +360,7 @@ export class ViewCache {
           }
           const resolved = details.card;
           const legacyKey = `2:${id.boundAddress}:${id.tokenId}:${id.standard}:${id.agentURI ?? ""}`;
-          const previous = had && (had.key === cardKey(id) || had.key === legacyKey) ? had.card : null;
+          const previous = had && (sameRecord(had.key, id) || had.key === legacyKey) ? had.card : null;
           const card = resolved?.agentMetadataPending && previous
             ? { ...resolved, agentName: previous.agentName ?? null, ...(previous.services ? { services: previous.services } : {}), ...(previous.active !== undefined ? { active: previous.active } : {}), ...(previous.x402Support !== undefined ? { x402Support: previous.x402Support } : {}), description: resolved.description ?? previous.description, image: resolved.image ?? previous.image }
             : resolved ?? previous;
@@ -564,12 +596,37 @@ export class ViewCache {
       });
   }
 
+  private lastBackfillAt = 0;
+
+  /**
+   * The slow backfill: one out-of-date card, newest first, no more often than `backfillPerHour`
+   * allows, and only when the worker is idle. A record with its URIs stored costs no chain read;
+   * one without costs up to two (token URI, registry URI). Event-only mode only - elsewhere the
+   * worker's own pass reads them.
+   */
+  private backfillOne() {
+    const perHour = this.opts.backfillPerHour;
+    const now = Date.now();
+    if (!this.opts.eventOnly || !(perHour > 0) || now - this.lastBackfillAt < 3_600_000 / perHour) return;
+    const id = this.newest.find((i) => this.cardOutdated(i) && !this.inflight.has(i.ubid) && !this.backingOff(i.ubid, now));
+    if (!id) return;
+    this.lastBackfillAt = now;
+    this.inflightBatches++;
+    this.inflight.add(id.ubid);
+    this.refreshMany([id])
+      .catch(() => {})
+      .finally(() => {
+        this.inflight.delete(id.ubid);
+        this.inflightBatches--;
+      });
+  }
+
   private pump() {
     if (!this.timer || !this.opts.canReadRpc()) return;
     if (!this.requestedCardBusy) for (const ubid of this.requestedCards) {
       this.requestedCards.delete(ubid);
       const id = this.store.identities.get(ubid);
-      if (!id || (this.opts.eventOnly && !this.eventEligible(id) && !this.httpRefreshEligible(id)) || this.inflight.has(ubid) || !this.cardDue(id, Date.now()) || this.backingOff(ubid, Date.now())) continue;
+      if (!id || !this.requestable(id) || this.inflight.has(ubid) || !this.cardDue(id, Date.now()) || this.backingOff(ubid, Date.now())) continue;
       this.requestedCardBusy = true;
       this.inflight.add(ubid);
       void this.refreshMany([id], false, true).catch(() => {}).finally(() => {
@@ -588,6 +645,7 @@ export class ViewCache {
         }
         // Nothing else waiting: the references, a few at a time.
         if (this.inflightBatches === 0 && !this.opts.eventOnly) this.checkRefs();
+        if (this.inflightBatches === 0) this.backfillOne();
         break;
       }
       this.inflightBatches++;

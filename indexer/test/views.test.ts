@@ -46,16 +46,23 @@ function fakeChain(multicall3 = false) {
 }
 
 describe("identity views", () => {
-  it("event-only mode leaves 25,000 cached identities unread and reads only new or changed records", async () => {
+  it("event-only mode sweeps nothing, but a view of a record with no card yet reads that one card", async () => {
     const store = new ProjectionStore(CHAIN, ADAPTER);
     for (let token = 1; token <= 25_000; token++) store.apply(registered(token, BigInt(token)));
     const { client, calls } = fakeChain();
     const views = new ViewCache(store, client, { eventOnly: true, batch: 1, concurrency: 1, tickMs: 5, gapMs: 0, staleMs: 0 });
     views.start();
     try {
-      views.requestCardRefresh([...store.identities.values()][0]);
       await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(calls).toEqual([]);
+      expect(calls).toEqual([]); // 25,000 unread records and the worker reads none of them
+      const viewed = [...store.identities.values()][0];
+      views.requestCardRefresh(viewed);
+      expect(views.view(viewed).cardStatus).toBe("updating");
+      expect(views.view([...store.identities.values()][1]).cardStatus).toBe("waiting");
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(calls).toEqual(["tokenURI"]); // the viewed record's card, and nothing about its holder or contract
+      expect(views.view(viewed).cardStatus).toBe("current");
+      calls.length = 0;
       store.apply(registered(25_001, 25_001n));
       for (let i = 0; i < 100 && views.read < 1; i++) await new Promise((resolve) => setTimeout(resolve, 5));
       await new Promise((resolve) => setTimeout(resolve, 20));
@@ -65,6 +72,94 @@ describe("identity views", () => {
       for (let i = 0; i < 100 && views.read < 2; i++) await new Promise((resolve) => setTimeout(resolve, 5));
       expect(calls.filter((call) => call.startsWith("ownerOf"))).toEqual(["ownerOf 25001", "ownerOf 1"]);
     } finally { views.stop(); }
+  });
+
+  /** One registered Normie, with a card an earlier version of the reader stored. */
+  function outdated(sources: { tokenUri?: string | null; agentUri?: string | null } | undefined, tokens = [7n]) {
+    const store = new ProjectionStore(CHAIN, ADAPTER);
+    tokens.forEach((t, i) => store.apply(registered(i + 1, t)));
+    const { client, calls } = fakeChain();
+    const read = (client as unknown as { readContract: (a: any) => Promise<unknown> }).readContract;
+    (client as unknown as { readContract: (a: any) => Promise<unknown> }).readContract = async (args) => {
+      if (args.functionName !== "tokenURI") return read(args);
+      calls.push(`tokenURI ${args.args[0]}`);
+      return "https://tokens.example/7.json";
+    };
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ name: "Normie #7", services: [{ name: "A2A", endpoint: "https://agent.example/card" }] }), { headers: { "content-type": "application/json" } }));
+    const advisories = new AdvisoryStore();
+    const old = { image: null, name: "Normie #7", description: null, source: "token" as const };
+    const ids = [...store.identities.values()];
+    advisories.write({ cards: new Map(ids.map((id) => [id.ubid, { key: cardKey(id).replace(/^\d+:/, "3:"), card: old, ...(sources ? { sources } : {}), at: Date.now() }])) });
+    return { store, client, calls, advisories, ids };
+  }
+
+  it("a card an earlier version stored is shown as it is, and read again when its profile is viewed - from its stored URIs, with no chain read", async () => {
+    const { store, client, calls, advisories, ids } = outdated({ tokenUri: "https://tokens.example/7.json", agentUri: null });
+    const views = new ViewCache(store, client, { eventOnly: true, tickMs: 5, gapMs: 0 }, advisories);
+    views.start();
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(views.view(ids[0])).toMatchObject({ cardStatus: "waiting", card: { name: "Normie #7" } }); // nothing sweeps it
+      views.requestCardRefresh(ids[0]);
+      expect(views.view(ids[0]).cardStatus).toBe("updating");
+      for (let i = 0; i < 100 && views.view(ids[0]).cardStatus !== "current"; i++) await new Promise((resolve) => setTimeout(resolve, 5));
+      expect(views.view(ids[0]).cardStatus).toBe("current");
+      expect(advisories.card(ids[0].ubid)?.key).toBe(cardKey(ids[0]));
+      expect(calls).toEqual([]);
+    } finally { views.stop(); vi.unstubAllGlobals(); }
+  });
+
+  it("an out-of-date card with no URIs stored reads them from the chain, once", async () => {
+    const { store, client, calls, advisories, ids } = outdated(undefined);
+    const views = new ViewCache(store, client, { eventOnly: true, tickMs: 5, gapMs: 0 }, advisories);
+    views.start();
+    try {
+      views.requestCardRefresh(ids[0]);
+      for (let i = 0; i < 100 && views.view(ids[0]).cardStatus !== "current"; i++) await new Promise((resolve) => setTimeout(resolve, 5));
+      views.requestCardRefresh(ids[0]);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(calls).toEqual(["tokenURI 7"]);
+      expect(advisories.card(ids[0].ubid)?.sources).toEqual({ tokenUri: "https://tokens.example/7.json", agentUri: null });
+    } finally { views.stop(); vi.unstubAllGlobals(); }
+  });
+
+  it("an out-of-date card waits, and says so, while the RPC allowance is spent", async () => {
+    const { store, client, calls, advisories, ids } = outdated(undefined);
+    let allowed = false;
+    const views = new ViewCache(store, client, { eventOnly: true, tickMs: 5, gapMs: 0, canReadRpc: () => allowed }, advisories);
+    views.start();
+    try {
+      views.requestCardRefresh(ids[0]);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(views.view(ids[0]).cardStatus).toBe("waiting");
+      expect(calls).toEqual([]);
+      allowed = true;
+      for (let i = 0; i < 100 && views.view(ids[0]).cardStatus !== "current"; i++) await new Promise((resolve) => setTimeout(resolve, 5));
+      expect(views.view(ids[0]).cardStatus).toBe("current");
+    } finally { views.stop(); vi.unstubAllGlobals(); }
+  });
+
+  it("the slow backfill reads out-of-date cards one at a time, newest first, at its hourly rate - and not at all when off", async () => {
+    const off = outdated(undefined, [7n, 8n, 9n]);
+    const idle = new ViewCache(off.store, off.client, { eventOnly: true, tickMs: 5, gapMs: 0 }, off.advisories);
+    idle.start();
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(off.calls).toEqual([]);
+    } finally { idle.stop(); }
+
+    const on = outdated(undefined, [7n, 8n, 9n]);
+    // 36,000 an hour is one every 100ms.
+    const views = new ViewCache(on.store, on.client, { eventOnly: true, tickMs: 5, gapMs: 0, backfillPerHour: 36_000 }, on.advisories);
+    views.start();
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(on.calls).toEqual(["tokenURI 9"]);
+      for (let i = 0; i < 100 && on.calls.length < 3; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(on.calls).toEqual(["tokenURI 9", "tokenURI 8", "tokenURI 7"]);
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      expect(on.calls).toHaveLength(3); // all current: nothing left to read
+    } finally { views.stop(); vi.unstubAllGlobals(); }
   });
 
   it("adds URI provenance to an old advisory database without invalidating its cards", () => {
