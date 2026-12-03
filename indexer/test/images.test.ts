@@ -136,6 +136,20 @@ describe("identity images", () => {
     });
   });
 
+  it("keeps the registration file's services and what it says about itself - the agent's file only, never the token's", async () => {
+    const services = [{ name: "web", endpoint: "https://agent.example/info", version: "1" }, { name: "A2A", endpoint: "https://agent.example/card" }, { name: "", endpoint: "x" }, "junk"];
+    const c = client({ tokenURI: () => json({ name: "Token", services: [{ name: "web", endpoint: "https://token.example" }], active: false }) });
+    const card = await resolveCard(c, identity({ agentURI: json({ name: "Agent", services, active: true, x402Support: false }) }));
+    expect(card).toMatchObject({
+      services: [{ name: "web", endpoint: "https://agent.example/info", version: "1" }, { name: "A2A", endpoint: "https://agent.example/card" }],
+      active: true,
+      x402Support: false,
+    });
+    const plain = await resolveCard(c, identity({ agentURI: json({ name: "Agent" }) }));
+    expect(plain).not.toHaveProperty("services");
+    expect(plain).not.toHaveProperty("active");
+  });
+
   it("reads a minted agent's registration file from the registry when the adapter never emitted its URI", async () => {
     const registry = "0x8004a169fb4a3325136eb29fa0ceb6d2e539a432";
     const asked: unknown[] = [];

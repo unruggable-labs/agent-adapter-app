@@ -198,13 +198,19 @@ export class ViewCache {
    * What the ERC-8004 registry holds for the record's live agent, apart from the record's own
    * fields. The URI is the newest AgentURISet, or - `register(..., agentURI)` hands the URI to the
    * registry without the adapter emitting it - the registry's own answer as the worker last read
-   * it. The wallet is the newest AgentWalletSet. Null where there is no agent.
+   * it. The wallet is the newest AgentWalletSet, the metadata every MetadataSet's latest value, and
+   * `registeredBy` the account the AgentBound names. Null where there is no agent.
    */
-  private registryOf(id: IdentityState): { agentURI: string | null; agentWallet: Address | null } | null {
+  private registryOf(id: IdentityState): { agentURI: string | null; agentWallet: Address | null; metadata: Map<string, Hex>; registeredBy: Address | null } | null {
     const live = id.agentIds.at(-1);
     if (live === undefined) return null;
     const agent = this.store.agents.get(live);
-    return { agentURI: agent?.agentURI ?? this.advisories.card(id.ubid)?.sources?.agentUri ?? null, agentWallet: agent?.agentWallet ?? null };
+    return {
+      agentURI: agent?.agentURI ?? this.advisories.card(id.ubid)?.sources?.agentUri ?? null,
+      agentWallet: agent?.agentWallet ?? null,
+      metadata: agent?.metadata ?? new Map(),
+      registeredBy: agent?.registeredBy ?? null,
+    };
   }
 
   /** Whether a referenced transaction was found on this chain: null until the worker has checked. */
@@ -324,7 +330,7 @@ export class ViewCache {
           const legacyKey = `2:${id.boundAddress}:${id.tokenId}:${id.standard}:${id.agentURI ?? ""}`;
           const previous = had && (had.key === cardKey(id) || had.key === legacyKey) ? had.card : null;
           const card = resolved?.agentMetadataPending && previous
-            ? { ...resolved, agentName: previous.agentName ?? null, description: resolved.description ?? previous.description, image: resolved.image ?? previous.image }
+            ? { ...resolved, agentName: previous.agentName ?? null, ...(previous.services ? { services: previous.services } : {}), ...(previous.active !== undefined ? { active: previous.active } : {}), ...(previous.x402Support !== undefined ? { x402Support: previous.x402Support } : {}), description: resolved.description ?? previous.description, image: resolved.image ?? previous.image }
             : resolved ?? previous;
           cards.set(id.ubid, { key: cardKey(id), card, sources: details.sources, at: Date.now() });
         }),

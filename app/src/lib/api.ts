@@ -84,7 +84,9 @@ export interface Identity {
   image?: string | null;
   /** The token's metadata card (name, description, image), or the agent card's where the token
    *  has none. Resolved in the background like the image. */
-  card?: { image: string | null; name: string | null; description: string | null; source: "token" | "agent"; agentMetadataPending?: boolean } | null;
+  card?: { image: string | null; name: string | null; description: string | null; source: "token" | "agent"; agentMetadataPending?: boolean;
+    /** From the agent's registration file: how to reach it, and what it says about itself. Older indexers omit them. */
+    services?: { name: string; endpoint: string; version?: string }[]; active?: boolean; x402Support?: boolean } | null;
   /** What the bound collection or contract says about itself (its contractURI): name, description,
    *  image, website. Read in the background like the card. Older indexers omit it. */
   collection?: { name: string | null; description: string | null; image: string | null; externalLink: string | null } | null;
@@ -110,7 +112,7 @@ export interface Identity {
   supersededAgentIds?: string[];
   /** The live agent's URI and wallet as the ERC-8004 registry has them; null with no agent.
    *  Older indexers omit it. */
-  registry?: { agentURI: string | null; agentWallet: Address | null } | null;
+  registry?: { agentURI: string | null; agentWallet: Address | null; metadata?: Record<string, Hex>; registeredBy?: Address | null } | null;
   reputation: Reputation;
   trustBase: TrustBase | null;
   /** Registered by the adapter before its v0.0.17 upgrade. That version emitted no UBID; this one is

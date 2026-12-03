@@ -89,6 +89,7 @@ export function IdentityPage({ ubid }: { ubid: string }) {
             <p className="hint" style={{ margin: "8px 0 0" }}>From the {id.card.source === "token" ? "token's own metadata" : "agent card at the agent URI"}, as published by whoever controls it. Adapterscan repeats it, it doesn't vouch for it.</p>
           </Section>
         )}
+        <ServicesSection id={id} />
         <ConfirmBanner id={id} />
         <WalletLinkBanner id={id} />
 
@@ -171,6 +172,7 @@ export function IdentityPage({ ubid }: { ubid: string }) {
                 {supersededAgentIds(id).length > 0 && (
                   <Badge tip={`This token was registered again. The record follows the newest agent; #${supersededAgentIds(id).join(", #")} ${supersededAgentIds(id).length === 1 ? "is" : "are"} superseded and kept in the history.`}>supersedes #{supersededAgentIds(id).join(", #")}</Badge>
                 )}
+                {id.registry?.registeredBy && <span className="t2 small">registered by <AddressLink address={id.registry.registeredBy} /></span>}
                 {id.legacy && (
                   <Badge tip="Registered before the adapter was upgraded to v0.0.17. That version didn't put the UBID in its events, but the record has one all the same: it's worked out from what the record is bound to, and the contract's stored binding agrees.">before v0.0.17</Badge>
                 )}
@@ -183,13 +185,19 @@ export function IdentityPage({ ubid }: { ubid: string }) {
                 : "—"}
             </dd>
           </dl>
-          {Object.keys(id.metadata).length > 0 && (
+          {Object.keys(id.metadata).length + Object.keys(id.registry?.metadata ?? {}).length > 0 && (
             <>
               <hr className="divider" />
               <div className="section-label">Metadata</div>
               <dl className="kv">
                 {Object.entries(id.metadata).map(([k, v]) => (
                   <span style={{ display: "contents" }} key={k}><dt>{k}</dt><dd className="mono">{v}</dd></span>
+                ))}
+                {Object.entries(id.registry?.metadata ?? {}).map(([k, v]) => (
+                  <span style={{ display: "contents" }} key={`registry:${k}`}>
+                    <dt>{k}</dt>
+                    <dd><span className="row wrap" style={{ gap: 8 }}><span className="mono">{v}</span><Badge tip="Set on the ERC-8004 registry for this agent, not on the record.">from the registry</Badge></span></dd>
+                  </span>
                 ))}
               </dl>
             </>
@@ -199,6 +207,36 @@ export function IdentityPage({ ubid }: { ubid: string }) {
         <ManagePanel id={id} />
       </div>
     </div>
+  );
+}
+
+/** How to reach the agent, as its registration file lists it. Links only where the endpoint is a web address. */
+function ServicesSection({ id }: { id: Identity }) {
+  const services = id.card?.services ?? [];
+  const { active, x402Support } = id.card ?? {};
+  if (!services.length && active === undefined && x402Support === undefined) return null;
+  return (
+    <Section label="Services">
+      {(active !== undefined || x402Support !== undefined) && (
+        <div className="row wrap" style={{ gap: 8, marginBottom: services.length ? 12 : 0 }}>
+          {active !== undefined && <Badge tone={active ? "ok" : "warn"} tip="What the agent's file says. Nobody checks it.">{active ? "says it's active" : "says it's not active"}</Badge>}
+          {x402Support !== undefined && <Badge tip="Whether the agent says it takes x402 payments.">{x402Support ? "takes x402 payments" : "no x402 payments"}</Badge>}
+        </div>
+      )}
+      {services.length > 0 && (
+        <dl className="kv">
+          {services.map((s, i) => (
+            <span style={{ display: "contents" }} key={i}>
+              <dt>{s.name}{s.version && <span className="t3"> {s.version}</span>}</dt>
+              <dd className="mono" style={{ overflowWrap: "anywhere" }}>
+                {/^https?:\/\//i.test(s.endpoint) ? <a className="agent-link" href={s.endpoint} target="_blank" rel="noopener noreferrer nofollow">{s.endpoint}</a> : s.endpoint}
+              </dd>
+            </span>
+          ))}
+        </dl>
+      )}
+      <p className="hint" style={{ margin: "8px 0 0" }}>From the agent card at the agent URI, as published by whoever controls it. Adapterscan repeats it, it doesn't vouch for it.</p>
+    </Section>
   );
 }
 

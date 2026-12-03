@@ -30,6 +30,17 @@ export interface Card {
   agentName?: string | null;
   /** A registration file could not be read; retry without discarding known agent details. */
   agentMetadataPending?: boolean;
+  /** How to reach the agent, from its registration file: web, A2A, MCP and the like. */
+  services?: AgentService[];
+  /** The file's own `active` and `x402Support`, where it says. */
+  active?: boolean;
+  x402Support?: boolean;
+}
+
+export interface AgentService {
+  name: string;
+  endpoint: string;
+  version?: string;
 }
 
 const TOKEN_URI_ABI = [{ type: "function", name: "tokenURI", stateMutability: "view", inputs: [{ type: "uint256" }], outputs: [{ type: "string" }] }] as const;
@@ -88,6 +99,9 @@ export async function resolveCardDetails(client: PublicClient, id: IdentityState
     description: token?.description ?? agent?.description ?? null,
     source: token ? "token" : "agent",
     agentName: agent?.name ?? null,
+    ...(agent?.services ? { services: agent.services } : {}),
+    ...(agent?.active !== undefined ? { active: agent.active } : {}),
+    ...(agent?.x402Support !== undefined ? { x402Support: agent.x402Support } : {}),
     ...(pending ? { agentMetadataPending: true } : {}),
   } };
 }
@@ -124,6 +138,8 @@ async function tokenMetadataUri(client: PublicClient, id: IdentityState): Promis
   }
 }
 
+const MAX_SERVICES = 12;
+
 /** Fetch a metadata document and read its card: image as something a browser can load, name
  *  and description as plain text, cut to sane lengths. Null when it holds none of the three. */
 async function cardIn(uri: string, source: Card["source"], priority: boolean): Promise<Card | null> {
@@ -138,7 +154,20 @@ async function cardIn(uri: string, source: Card["source"], priority: boolean): P
     description: str(doc.description, 600),
     source,
   };
-  return card.image || card.name || card.description ? card : null;
+  if (source === "agent") {
+    // `services` is the registration file's list; earlier files called it `endpoints`.
+    const list = [doc.services, doc.endpoints].find(Array.isArray) as unknown[] | undefined;
+    const services = (list ?? []).flatMap((s): AgentService[] => {
+      if (!s || typeof s !== "object") return [];
+      const e = s as Record<string, unknown>;
+      const name = str(e.name, 40), endpoint = str(e.endpoint, 300), version = str(e.version, 20);
+      return name && endpoint ? [{ name, endpoint, ...(version ? { version } : {}) }] : [];
+    }).slice(0, MAX_SERVICES);
+    if (services.length) card.services = services;
+    if (typeof doc.active === "boolean") card.active = doc.active;
+    if (typeof doc.x402Support === "boolean") card.x402Support = doc.x402Support;
+  }
+  return card.image || card.name || card.description || card.services ? card : null;
 }
 
 export async function readJson(uri: string, priority = false): Promise<unknown> {

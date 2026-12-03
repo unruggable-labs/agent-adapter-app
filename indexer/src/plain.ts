@@ -56,6 +56,7 @@ function identity(scope: Scope[], ubid: string): string | null {
     ["Operating wallet", id.agentWallet ? `${addr(id.agentWallet)} (${v.flags.walletUnverified ? "named by the profile, not confirmed by the wallet" : "verified: the wallet points back"})` : "none"],
     ["Registration", `${id.agentIds.length ? `ERC-8004 agent #${esc(String(id.agentIds.at(-1)))}${id.agentIds.length > 1 ? ` (supersedes #${esc(id.agentIds.slice(0, -1).map(String).join(", #"))})` : ""}` : "counterfactual claim (no ERC-8004 agent minted)"}${v.legacy ? ", registered before the adapter's v0.0.17 upgrade" : ""}`],
     ["Agent URI", id.agentURI ? esc(id.agentURI) : v.registry?.agentURI ? `${esc(v.registry.agentURI)} (from the ERC-8004 registry)` : "none"],
+    ...(v.card?.services?.length ? [["Services", v.card.services.map((s) => `${esc(s.name)}${s.version ? ` ${esc(s.version)}` : ""}: ${esc(s.endpoint)}`).join("; ")] as [string, string]] : []),
     [
       "Reputation",
       [
