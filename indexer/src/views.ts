@@ -194,6 +194,19 @@ export class ViewCache {
     return this.advisories.card(id.ubid)?.card ?? null;
   }
 
+  /**
+   * What the ERC-8004 registry holds for the record's live agent, apart from the record's own
+   * fields. The URI is the newest AgentURISet, or - `register(..., agentURI)` hands the URI to the
+   * registry without the adapter emitting it - the registry's own answer as the worker last read
+   * it. The wallet is the newest AgentWalletSet. Null where there is no agent.
+   */
+  private registryOf(id: IdentityState): { agentURI: string | null; agentWallet: Address | null } | null {
+    const live = id.agentIds.at(-1);
+    if (live === undefined) return null;
+    const agent = this.store.agents.get(live);
+    return { agentURI: agent?.agentURI ?? this.advisories.card(id.ubid)?.sources?.agentUri ?? null, agentWallet: agent?.agentWallet ?? null };
+  }
+
   /** Whether a referenced transaction was found on this chain: null until the worker has checked. */
   txRef(hash: Hex): "found" | "missing" | null {
     const r = this.advisories.txRef(hash);
@@ -217,6 +230,7 @@ export class ViewCache {
       /** The live ERC-8004 agent: the newest registration. Earlier ones are superseded (SPEC §1 J-2). */
       agentId: id.agentIds.at(-1) ?? null,
       supersededAgentIds: id.agentIds.slice(0, -1),
+      registry: this.registryOf(id),
       ...labelsFrom(c?.name ?? null, id, card?.agentName, card?.source === "token" ? card.name : null),
       // The token's own picture; the collection's where the token has none (yet). Our copy of
       // it once the worker has saved one (pictures.ts).

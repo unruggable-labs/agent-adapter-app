@@ -139,7 +139,15 @@ export function IdentityPage({ ubid }: { ubid: string }) {
           <dl className="kv">
             <dt>UBID</dt><dd><Ubid value={id.ubid} /></dd>
             <dt>Created</dt><dd><EventDate timestamp={id.created?.timestamp} /></dd>
-            <dt>Agent URI</dt><dd className="mono">{id.agentURI ?? <span className="t3">not set</span>}</dd>
+            <dt>Agent URI</dt>
+            <dd>
+              {id.agentURI ?? id.registry?.agentURI ? (
+                <span className="row wrap" style={{ gap: 8 }}>
+                  <span className="mono">{id.agentURI ?? id.registry?.agentURI}</span>
+                  {!id.agentURI && <Badge tip="Set on the ERC-8004 registry when the agent was registered. The record has no URI of its own.">from the registry</Badge>}
+                </span>
+              ) : <span className="t3">not set</span>}
+            </dd>
             <dt>Agent wallet</dt>
             <dd>
               {id.agentWallet ? (
@@ -148,6 +156,11 @@ export function IdentityPage({ ubid }: { ubid: string }) {
                   {id.flags.walletUnverified
                     ? <Badge tone="warn">one-directional claim</Badge>
                     : <Badge tone="ok">mutually verified</Badge>}
+                </span>
+              ) : id.registry?.agentWallet ? (
+                <span className="row">
+                  <Addr value={id.registry.agentWallet} />
+                  <Badge tip="Set on the ERC-8004 registry, which checks the wallet signed for it. The record names no wallet of its own.">from the registry</Badge>
                 </span>
               ) : <span className="t3">not set</span>}
             </dd>

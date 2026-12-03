@@ -108,6 +108,9 @@ export interface Identity {
   /** The live agent (the newest registration) and the ones it superseded. Older indexers omit them. */
   agentId?: string | null;
   supersededAgentIds?: string[];
+  /** The live agent's URI and wallet as the ERC-8004 registry has them; null with no agent.
+   *  Older indexers omit it. */
+  registry?: { agentURI: string | null; agentWallet: Address | null } | null;
   reputation: Reputation;
   trustBase: TrustBase | null;
   /** Registered by the adapter before its v0.0.17 upgrade. That version emitted no UBID; this one is
