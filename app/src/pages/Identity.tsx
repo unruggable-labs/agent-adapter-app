@@ -87,7 +87,6 @@ export function IdentityPage({ ubid }: { ubid: string }) {
         {id.card?.description && (
           <Section label={id.card.source === "token" ? "About this token" : "About this agent"}>
             <p className="t2" style={{ margin: 0, whiteSpace: "pre-line", lineHeight: 1.6 }}>{id.card.description}</p>
-            <p className="hint" style={{ margin: "8px 0 0" }}>From the {id.card.source === "token" ? "token's own metadata" : "agent card at the agent URI"}, as published by whoever controls it. Adapterscan repeats it, it doesn't vouch for it.</p>
           </Section>
         )}
         <ServicesSection id={id} />
@@ -238,7 +237,6 @@ function ServicesSection({ id }: { id: Identity }) {
           ))}
         </dl>
       )}
-      <p className="hint" style={{ margin: "8px 0 0" }}>From the agent card at the agent URI, as published by whoever controls it. Adapterscan repeats it, it doesn't vouch for it.</p>
     </Section>
   );
 }
