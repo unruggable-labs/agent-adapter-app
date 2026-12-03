@@ -21,7 +21,8 @@ pkill -f "vite --port 5173" 2>/dev/null || true
 sleep 1
 
 # VITE_NETWORK may also come from app/.env.local; read it the way Vite will.
-NET="${VITE_NETWORK:-$(grep -s '^VITE_NETWORK=' app/.env.local | cut -d= -f2)}"
+# No such line (or no file) is "not set", not a failure - grep's exit status would end the script.
+NET="${VITE_NETWORK:-$(grep -s '^VITE_NETWORK=' app/.env.local | cut -d= -f2 || true)}"
 
 (cd indexer && exec npx tsx src/run-demo.ts --serve) &
 (cd indexer && exec npx tsx watch --clear-screen=false src/serve.ts sepolia) &
