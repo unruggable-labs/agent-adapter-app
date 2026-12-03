@@ -221,8 +221,8 @@ function ServicesSection({ id }: { id: Identity }) {
     <Section label="Services">
       {(active !== undefined || x402Support !== undefined) && (
         <div className="row wrap" style={{ gap: 8, marginBottom: services.length ? 12 : 0 }}>
-          {active !== undefined && <Badge tone={active ? "ok" : "warn"} tip="What the agent's file says. Nobody checks it.">{active ? "says it's active" : "says it's not active"}</Badge>}
-          {x402Support !== undefined && <Badge tip="Whether the agent says it takes x402 payments.">{x402Support ? "takes x402 payments" : "no x402 payments"}</Badge>}
+          {active !== undefined && <Badge tone={active ? "ok" : "warn"}>{active ? "listed as active" : "listed as inactive"}</Badge>}
+          {x402Support !== undefined && <Badge>{x402Support ? "takes x402 payments" : "no x402 payments"}</Badge>}
         </div>
       )}
       {services.length > 0 && (
