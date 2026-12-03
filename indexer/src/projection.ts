@@ -523,7 +523,7 @@ export class ProjectionStore {
       : null;
 
     // Stream classes accumulate all live statements, each individually valid or not at read.
-    // REVIEW is a legacy type: still projected, no longer written by the explorer.
+    // REVIEW is a comment: text with no score, written by the explorer's "Comment without a score".
     const legacyReviews: ReviewView[] = [...this.attestations.values()]
       .filter((a) => !a.revoked && a.ubid === ubid && a.attestationType === AttestationType.REVIEW && a.data !== "0x")
       .map((a) => ({ attester: a.attester, text: hexToUtf8(a.data), score: null, order: a.order, attestationId: a.attestationId, reference: a.variant, source: "review" as const }));
@@ -582,11 +582,11 @@ export class ProjectionStore {
   }
 }
 
-/** A review as the API shows it: from a rating's text, or a legacy REVIEW statement. */
+/** A review as the API shows it: from a rating's text, or a REVIEW statement (a comment, no score). */
 export interface ReviewView {
   attester: Address;
   text: string;
-  /** The score it came with; null for a legacy REVIEW. */
+  /** The score it came with; null for a comment. */
   score: number | null;
   order: OrderKey;
   attestationId: Hex;
@@ -643,7 +643,7 @@ const ATTESTATION_LABEL: Record<number, string> = {
   [AttestationType.CONFIRM_ACCOUNT]: "account confirmation",
   [AttestationType.STAR]: "star",
   [AttestationType.RATING]: "rating",
-  [AttestationType.REVIEW]: "review (legacy type)",
+  [AttestationType.REVIEW]: "comment",
   [AttestationType.INTERACTION]: "transaction record",
 };
 

@@ -603,6 +603,8 @@ function AttestPanel({ id }: { id: Identity }) {
   const [rating, setRating] = useState(mine ?? 80);
   const [text, setText] = useState("");
   const [reference, setReference] = useState("");
+  // A comment is text on its own: no score, no transaction. It adds to the reviews and leaves the rating alone.
+  const [commentOnly, setCommentOnly] = useState(false);
   useEffect(() => {
     if (mine !== undefined) setRating(mine);
   }, [mine, id.ubid]);
@@ -610,12 +612,14 @@ function AttestPanel({ id }: { id: Identity }) {
   if (!ready) return null;
   const review = text.trim();
   const ref = reference.trim();
-  const refValid = ref === "" || TX_HASH.test(ref);
-  const txHash = (refValid && ref ? ref.toLowerCase() : ZERO32) as Hex;
+  const refValid = commentOnly || ref === "" || TX_HASH.test(ref);
+  const txHash = (!commentOnly && refValid && ref ? ref.toLowerCase() : ZERO32) as Hex;
   const hasTx = txHash !== ZERO32;
 
   async function submit() {
-    const ok = hasTx
+    const ok = commentOnly
+      ? await attest(ATTESTATION_TYPES.REVIEW, utf8ToHex(review))
+      : hasTx
       ? await attest(ATTESTATION_TYPES.INTERACTION, (toByteHex(rating) + txHash.slice(2) + utf8ToHex(review).slice(2)) as Hex, txHash)
       : await attest(ATTESTATION_TYPES.RATING, (toByteHex(rating) + utf8ToHex(review).slice(2)) as Hex);
     if (!ok) return;
@@ -627,24 +631,32 @@ function AttestPanel({ id }: { id: Identity }) {
     <Section label={signer ? `Leave feedback as ${signer.label}` : "Leave feedback"}>
       <div className="field">
         <label>Rating</label>
-        <div className="row">
-          <input type="range" min={0} max={100} value={rating} onChange={(e) => setRating(Number(e.target.value))} style={{ flex: "1 1 120px", maxWidth: 220, minWidth: 0 }} />
-          <span className="num" style={{ width: 40, fontWeight: 600, flexShrink: 0 }}>{rating}</span>
-          {mine !== undefined && !hasTx && <span className="hint">You rated this {mine}. Moving the slider updates it.</span>}
+        <div className="row wrap" style={{ gap: 12 }}>
+          {!commentOnly && (
+            <>
+              <input type="range" min={0} max={100} value={rating} onChange={(e) => setRating(Number(e.target.value))} style={{ flex: "1 1 120px", maxWidth: 220, minWidth: 0 }} />
+              <span className="num" style={{ width: 40, fontWeight: 600, flexShrink: 0 }}>{rating}</span>
+            </>
+          )}
+          <label className="row small" style={{ gap: 6 }}>
+            <input type="checkbox" checked={commentOnly} onChange={(e) => setCommentOnly(e.target.checked)} />
+            Comment without a score
+          </label>
+          {mine !== undefined && !hasTx && !commentOnly && <span className="hint">You rated this {mine}. Moving the slider updates it.</span>}
         </div>
       </div>
 
       <div className="field">
-        <label>{hasTx ? "Note" : "Review"} <span className="t3">(optional)</span></label>
+        <label>{commentOnly ? "Comment" : hasTx ? "Note" : "Review"}{!commentOnly && <> <span className="t3">(optional)</span></>}</label>
         <textarea
           className="textarea"
-          placeholder={hasTx ? "What happened in this transaction." : "Review your experience with this agent…"}
+          placeholder={commentOnly ? "Say something about this agent…" : hasTx ? "What happened in this transaction." : "Review your experience with this agent…"}
           value={text}
           onChange={(e) => setText(e.target.value)}
         />
       </div>
 
-      <div className="field">
+      {!commentOnly && <div className="field">
         <label>Transaction hash <span className="t3">(optional)</span></label>
         <input
           className="input mono"
@@ -659,12 +671,12 @@ function AttestPanel({ id }: { id: Identity }) {
               ? "You are rating a specific transaction."
               : "Rating a specific transaction? Paste its hash."}
         </span>
-      </div>
+      </div>}
 
       <div className="row" style={{ marginTop: 8 }}>
         {signer ? (
-          <button className="btn btn-primary" disabled={busy || !refValid} onClick={submit}>
-            {busy ? <Spinner /> : hasTx ? "Record transaction" : mine !== undefined ? "Update rating" : "Submit rating"}
+          <button className="btn btn-primary" disabled={busy || !refValid || (commentOnly && !review)} onClick={submit}>
+            {busy ? <Spinner /> : commentOnly ? "Post comment" : hasTx ? "Record transaction" : mine !== undefined ? "Update rating" : "Submit rating"}
           </button>
         ) : (
           <ConnectWalletButton />
@@ -672,6 +684,8 @@ function AttestPanel({ id }: { id: Identity }) {
         <span className="hint">
           {!signer
             ? "Feedback is signed by your wallet, so connect one first. What you've typed stays."
+            : commentOnly
+              ? "One transaction. A comment doesn't change the rating."
             : hasTx
               ? "One transaction - a record of this interaction."
               : mine !== undefined

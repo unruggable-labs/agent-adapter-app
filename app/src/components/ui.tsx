@@ -220,7 +220,7 @@ export const TYPE_LABEL: Record<string, string> = {
   CONFIRM_ACCOUNT: "confirm account",
   STAR: "star",
   RATING: "rating",
-  REVIEW: "review (legacy)",
+  REVIEW: "comment",
   INTERACTION: "transaction",
 };
 

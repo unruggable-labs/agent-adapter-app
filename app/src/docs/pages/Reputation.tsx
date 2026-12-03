@@ -19,7 +19,7 @@ export function Reputation() {
         <tbody>
           <tr><td><TypeBadge name="STAR" /></td><td className="mono small">one byte: 0 or 1</td><td>latest per attester; counted</td><td className="td-wrap">A cheap thumbs up. Withdrawable - it's a position, not a deletion.</td></tr>
           <tr><td><TypeBadge name="RATING" /></td><td className="mono small">score (0-100) ‖ optional text</td><td>latest per attester; averaged</td><td className="td-wrap">Your opinion of the agent, with an optional review. Re-rating supersedes both; earlier versions stay in the history.</td></tr>
-          <tr><td><TypeBadge name="REVIEW" /></td><td className="mono small">UTF-8 text</td><td>legacy: still shown</td><td className="td-wrap">Free text on its own. Superseded by putting the text on the rating; indexers keep projecting old ones.</td></tr>
+          <tr><td><TypeBadge name="REVIEW" /></td><td className="mono small">UTF-8 text</td><td>all live ones accumulate</td><td className="td-wrap">A comment: text with no score. It shows with the reviews and doesn't move the rating.</td></tr>
           <tr><td><TypeBadge name="INTERACTION" /></td><td className="mono small">score ‖ reference ‖ text</td><td>all live ones accumulate</td><td className="td-wrap">A record of one dealing: a 0-100 score, the transaction hash, optional text.</td></tr>
           <tr><td><TypeBadge name="CONFIRM_ACCOUNT" /></td><td className="mono small">empty</td><td>latest per attester</td><td className="td-wrap">"I am an additional account of this agent." Counts only while the agent's metadata names the attester.</td></tr>
         </tbody>
@@ -39,7 +39,7 @@ revoke(bytes32 attestationId)`}</Code>
       <ul className="claim-list">
         <li><b>Identity.</b> A statement's id is a hash of the adapter, the attester, the target, the type, the block, the variant and the data. Byte-identical content in one block is one statement.</li>
         <li><b>State types</b> (star, rating, confirm): the latest live statement per attester is the value. Revoke it and the previous one is live again - for a rating, its text comes back with it.</li>
-        <li><b>Stream types</b> (transaction record, legacy review): every live statement counts, each revocable on its own.</li>
+        <li><b>Stream types</b> (transaction record, comment): every live statement counts, each revocable on its own.</li>
         <li><b>Revocation</b> changes state only when the revoker is the attester. Anything else is recorded and inert - the explorer's history tab shows those too.</li>
         <li><b>Invalid payloads</b> - a rating above 100, an empty review - are excluded from aggregation at read time, never errors.</li>
         <li><b>Attest before claim</b> is allowed. A statement about a UBID nothing has claimed yet is kept, and acquires meaning if a claim arrives.</li>
