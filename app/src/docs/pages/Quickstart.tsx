@@ -74,6 +74,12 @@ await wallet.writeContract({
   args: [3, ubid, ZERO, concatHex([toHex(90, { size: 1 }), toHex("Fast, fair, would deal again.")])],
 });
 
+// a comment: text on its own, no score - it shows with the reviews and doesn't move the rating
+await wallet.writeContract({
+  address: ADAPTER, abi, functionName: "attest",
+  args: [4, ubid, ZERO, toHex("Asked it for a quote, got one in seconds.")],
+});
+
 // a record of one transaction: score ‖ tx hash ‖ optional note, with the hash in the variant slot too
 await wallet.writeContract({
   address: ADAPTER, abi, functionName: "attest",

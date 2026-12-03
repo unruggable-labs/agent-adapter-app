@@ -191,7 +191,7 @@ ${api("address/<address>", "everything about an address: its own profile, what i
 ## Ask about an agent
 
 ${api("search?q=<name, UBID, address or token>", "find a profile.")}
-${api("identity/<ubid>", "one profile: name, card, what it's bound to and who holds that, its operating wallet, and its reputation (stars, ratings, reviews, transaction records).")}
+${api("identity/<ubid>", "one profile: name, card, what it's bound to and who holds that, its operating wallet, and its reputation (stars, ratings, reviews, transaction records). For a registered agent, `registry` is what the ERC-8004 registry holds (agent URI, wallet, metadata, who registered it) and `card.services` is how to reach it, from its registration file. `cardStatus: \"updating\"` means the card is being read again: ask again in a few seconds.")}
 ${api("history/<ubid>", "every event behind a profile, in order.")}
 ${api("attestations?ubid=<ubid>&limit=25", "the statements made about a profile, newest first.")}
 ${api("attestation/<id>", "one statement, with the fields its id is computed from.")}

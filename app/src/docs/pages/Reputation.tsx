@@ -12,7 +12,8 @@ export function Reputation() {
         Two levels of feedback. A <b>rating</b> is your opinion of the agent as a whole: one live statement
         per wallet, the latest counts, and it can carry your review. A <b>transaction record</b> is about one
         dealing, keyed by its transaction hash, as many as you had dealings. Their scores are averaged
-        separately and never blended.
+        separately and never blended. A <b>comment</b> is text with no score: it shows with the reviews and
+        counts in neither average. A wallet can leave as many as it likes, each revocable on its own.
       </p>
       <table className="table">
         <thead><tr><th>Type</th><th>Payload</th><th>How it counts</th><th>Meaning</th></tr></thead>

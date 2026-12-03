@@ -47,7 +47,7 @@ export function Api() {
         <thead><tr><th>Call</th><th>Answers</th></tr></thead>
         <tbody>
           <tr><td className="mono small">/search?q=&lt;text&gt;</td><td>Profiles matching a name, a UBID, an address, a token or an ERC-8004 id. What the explorer's search box asks.</td></tr>
-          <tr><td className="mono small">/identity/&lt;ubid&gt;</td><td>One profile: its name and card, what it's bound to and who holds that, its operating wallet, and its reputation (stars, ratings, reviews, transaction records). 404 if there's no such UBID.</td></tr>
+          <tr><td className="mono small">/identity/&lt;ubid&gt;</td><td>One profile: its name and card, what it's bound to and who holds that, its operating wallet, and its reputation (stars, ratings, reviews, transaction records). For a registered agent, <span className="mono">registry</span> has what the ERC-8004 registry holds (agent URI, wallet, metadata, who registered it) and <span className="mono">card.services</span> lists how to reach it, from its registration file. <span className="mono">cardStatus</span> is <span className="mono">updating</span> while the card is being read again - ask again in a few seconds. 404 if there's no such UBID.</td></tr>
           <tr><td className="mono small">/history/&lt;ubid&gt;</td><td>Every event behind a profile, in order, with what each one did. Events that failed their checks are there too, marked.</td></tr>
           <tr><td className="mono small">/attestations?ubid=&lt;ubid&gt;</td><td>The statements made about a profile, newest first.</td></tr>
           <tr><td className="mono small">/attestation/&lt;id&gt;</td><td>One statement, with the fields its id is hashed from, so you can check it yourself.</td></tr>
