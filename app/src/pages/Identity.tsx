@@ -145,7 +145,7 @@ export function IdentityPage({ ubid }: { ubid: string }) {
               {id.agentURI ?? id.registry?.agentURI ? (
                 <span className="row wrap" style={{ gap: 8 }}>
                   <span className="mono">{id.agentURI ?? id.registry?.agentURI}</span>
-                  {!id.agentURI && <Badge tip="Set on the ERC-8004 registry when the agent was registered. The record has no URI of its own.">from the registry</Badge>}
+                  {!id.agentURI && <Badge tip="Set on the ERC-8004 registry when the agent was registered.">from the registry</Badge>}
                 </span>
               ) : id.agentIds.length > 0 && id.cardStatus === "updating" ? <span className="t3">checking the registry…</span>
                 : id.agentIds.length > 0 && id.cardStatus === "waiting" ? <span className="t3">not read yet</span>
