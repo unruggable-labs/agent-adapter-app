@@ -176,7 +176,7 @@ export function IdentityPage({ ubid }: { ubid: string }) {
                 )}
                 {id.registry?.registeredBy && <span className="t2 small">registered by <AddressLink address={id.registry.registeredBy} /></span>}
                 {id.legacy && (
-                  <Badge tip="Registered before the adapter was upgraded to v0.0.17. That version didn't put the UBID in its events, but the record has one all the same: it's worked out from what the record is bound to, and the contract's stored binding agrees.">before v0.0.17</Badge>
+                  <Badge>before v0.0.17</Badge>
                 )}
               </span>
             </dd>
