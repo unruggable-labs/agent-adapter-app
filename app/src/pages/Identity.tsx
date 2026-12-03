@@ -163,7 +163,7 @@ export function IdentityPage({ ubid }: { ubid: string }) {
               ) : id.registry?.agentWallet ? (
                 <span className="row">
                   <Addr value={id.registry.agentWallet} />
-                  <Badge tip="Set on the ERC-8004 registry, which checks the wallet signed for it. The record names no wallet of its own.">from the registry</Badge>
+                  <Badge tip="Set on the ERC-8004 registry. This wallet had to sign to accept it.">from the registry</Badge>
                 </span>
               ) : <span className="t3">not set</span>}
             </dd>
