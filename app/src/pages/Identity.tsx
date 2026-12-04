@@ -151,7 +151,7 @@ export function IdentityPage({ ubid }: { ubid: string }) {
                 : id.agentIds.length > 0 && id.cardStatus === "waiting" ? <span className="t3">not read yet</span>
                 : <span className="t3">not set</span>}
             </dd>
-            <dt>Agent wallet</dt>
+            <dt>Operating wallet</dt>
             <dd>
               {id.agentWallet ? (
                 <span className="row">
@@ -160,13 +160,14 @@ export function IdentityPage({ ubid }: { ubid: string }) {
                     ? <Badge tone="warn">one-directional claim</Badge>
                     : <Badge tone="ok">mutually verified</Badge>}
                 </span>
-              ) : id.registry?.agentWallet ? (
-                <span className="row">
-                  <Addr value={id.registry.agentWallet} />
-                  <Badge tip="Set on the ERC-8004 registry. This wallet had to sign to accept it.">from the registry</Badge>
-                </span>
               ) : <span className="t3">not set</span>}
             </dd>
+            {id.agentIds.length > 0 && (
+              <>
+                <dt>ERC-8004 wallet</dt>
+                <dd>{id.registry?.agentWallet ? <Addr value={id.registry.agentWallet} /> : <span className="t3">not set</span>}</dd>
+              </>
+            )}
             <dt>ERC-8004 agent</dt>
             <dd>
               <span className="row wrap" style={{ gap: 8 }}>
