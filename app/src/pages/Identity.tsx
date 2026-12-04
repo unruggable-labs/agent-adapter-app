@@ -23,7 +23,7 @@ import {
   hexToUtf8,
   utf8ToHex,
 } from "../lib/chain";
-import { canSend, sendTx } from "../lib/tx";
+import { canSend, sendTx, setRegistryWallet } from "../lib/tx";
 import { ConnectWalletButton } from "../components/connect";
 
 type Tab = "profile" | "history";
@@ -867,6 +867,42 @@ function ManageForm({
           this profile, and confirm the claim in the banner at the top.
         </p>
       </Section>
+
+      {liveAgentId(id) !== null && (
+        <Section label="ERC-8004 wallet">
+          {id.registry?.agentWallet ? (
+            <div className="row wrap" style={{ gap: 10 }}>
+              <Addr value={id.registry.agentWallet} />
+              <button className="btn btn-ghost btn-sm" disabled={!!busy} onClick={() => run("registry-unset", "unsetAgentWallet", [BigInt(liveAgentId(id)!)])}>
+                {busy === "registry-unset" ? <Spinner /> : "Unset"}
+              </button>
+            </div>
+          ) : (
+            <p className="t2 small" style={{ margin: 0 }}>No wallet set on the registry.</p>
+          )}
+          {id.registry?.agentWallet !== signer.address && (
+            <div className="row wrap" style={{ marginTop: 12 }}>
+              <button
+                className="btn"
+                disabled={!!busy}
+                onClick={async () => {
+                  setBusy("registry-wallet");
+                  const r = await setRegistryWallet(signer, id.chain, adapter, BigInt(liveAgentId(id)!));
+                  toast(r.message);
+                  if (r.ok) await settle(refresh);
+                  setBusy(null);
+                }}
+              >
+                {busy === "registry-wallet" ? <Spinner /> : "Use my address as the ERC-8004 wallet"}
+              </button>
+              <span className="hint">Two prompts: your wallet signs that it agrees, then you send the transaction.</span>
+            </div>
+          )}
+          <p className="hint" style={{ marginTop: 12, marginBottom: 0 }}>
+            This is the agent wallet other ERC-8004 apps read. It's separate from the operating wallet above.
+          </p>
+        </Section>
+      )}
 
       {!id.agentIds.length && (
         <Section label="ERC-8004 registration">

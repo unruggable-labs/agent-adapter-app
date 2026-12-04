@@ -37,6 +37,23 @@ export function Wallets() {
         what the explorer's address lookup does.
       </Note>
 
+      <H2 id="registry-wallet">A registered agent's ERC-8004 wallet</H2>
+      <p>
+        A registered agent also has an <span className="mono">agentWallet</span> on the ERC-8004 registry. It's a
+        separate field from the operating wallet above, and it's the one other ERC-8004 apps read. The controller
+        sets it through the adapter, and the registry only takes it with the wallet's own signature:
+      </p>
+      <Code lang="solidity">{`setAgentWallet(agentId, newWallet, deadline, signature)
+unsetAgentWallet(agentId)
+
+// what newWallet signs (EIP-712, the registry's own domain); deadline is at most five minutes out
+AgentWalletSet(uint256 agentId, address newWallet, address owner, uint256 deadline)
+// owner is the agent's owner on the registry - the adapter, not the controller`}</Code>
+      <p>
+        The explorer's manage panel does this for the connected address: it signs, then sends. The address
+        lookup above doesn't use this wallet. It runs on the operating wallet and its point-back.
+      </p>
+
       <H2 id="authority">What the wallet can and can't do</H2>
       <p>
         The operating wallet holds <b>no authority over the profile</b>. It cannot change the URI, the metadata,

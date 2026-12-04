@@ -2,7 +2,7 @@ import type { Abi, Address } from "viem";
 import { BaseError, ContractFunctionRevertedError } from "viem";
 import { getWalletClient, switchChain } from "wagmi/actions";
 import type { Signer } from "./app-state";
-import { chainConfig, clientFor, walletFor, type NetworkId } from "./chain";
+import { adapterAbi, chainConfig, clientFor, registryAbi, walletFor, type NetworkId } from "./chain";
 import { wagmiConfig } from "./wagmi";
 
 export interface TxResult {
@@ -56,6 +56,63 @@ export async function sendTx(
     return receipt.status === "success"
       ? { ok: true, message: `Confirmed in block ${receipt.blockNumber}` }
       : { ok: false, message: "Transaction reverted" };
+  } catch (err) {
+    return { ok: false, message: revertReason(err) };
+  }
+}
+
+/** The registry takes a deadline at most five minutes out; four leaves room for the block to land. */
+const WALLET_SIGNATURE_SECONDS = 240n;
+
+/**
+ * Make the signer's own address the agent's wallet on the ERC-8004 registry. Two prompts: the
+ * wallet signs that it agrees (the registry's AgentWalletSet message - agent, wallet, the agent's
+ * owner on the registry, a deadline), then the transaction carries that signature through the
+ * adapter. The signing domain and the owner are read from the registry, not assumed.
+ */
+export async function setRegistryWallet(signer: Signer | null, chain: NetworkId, adapter: Address, agentId: bigint): Promise<TxResult> {
+  if (!signer) return { ok: false, message: "Connect a wallet to do this" };
+  try {
+    const net = chainConfig(chain);
+    const client = clientFor(chain);
+    const registry = await client.readContract({ address: adapter, abi: adapterAbi, functionName: "identityRegistry" });
+    const [domain, owner, block] = await Promise.all([
+      client.readContract({ address: registry, abi: registryAbi, functionName: "eip712Domain" }),
+      client.readContract({ address: registry, abi: registryAbi, functionName: "ownerOf", args: [agentId] }),
+      client.getBlock(),
+    ]);
+    // The chain's clock, not this machine's, where the two are close - the registry compares the
+    // deadline with the block the transaction lands in. A chain that hasn't made a block for a
+    // while (a devnet) has an old latest block; the next one carries the time now, so use that.
+    const now = BigInt(Math.floor(Date.now() / 1000));
+    const drift = now > block.timestamp ? now - block.timestamp : block.timestamp - now;
+    const deadline = (drift <= 120n ? block.timestamp : now) + WALLET_SIGNATURE_SECONDS;
+    const typed = {
+      domain: { name: domain[1], version: domain[2], chainId: Number(domain[3]), verifyingContract: domain[4] },
+      types: {
+        AgentWalletSet: [
+          { name: "agentId", type: "uint256" },
+          { name: "newWallet", type: "address" },
+          { name: "owner", type: "address" },
+          { name: "deadline", type: "uint256" },
+        ],
+      },
+      primaryType: "AgentWalletSet",
+      message: { agentId, newWallet: signer.address, owner, deadline },
+    } as const;
+    let signature: `0x${string}`;
+    if (signer.isPersona) {
+      signature = await walletFor(signer.actorIndex).signTypedData(typed);
+    } else {
+      try {
+        await switchChain(wagmiConfig, { chainId: net.chain.id });
+      } catch {
+        return { ok: false, message: `This is on ${net.label} - switch your wallet to it and retry` };
+      }
+      const wallet = await getWalletClient(wagmiConfig, { chainId: net.chain.id });
+      signature = await wallet.signTypedData({ account: signer.address, ...typed });
+    }
+    return await sendTx(signer, chain, adapter, adapterAbi, "setAgentWallet", [agentId, signer.address, deadline, signature]);
   } catch (err) {
     return { ok: false, message: revertReason(err) };
   }

@@ -204,11 +204,21 @@ export const adapterAbi = parseAbi([
   "function counterfactualSetMetadata(uint8 standard, address boundAddress, uint256 tokenId, string metadataKey, bytes metadataValue) returns (bytes32)",
   "function counterfactualSetAgentWalletAndUBID(uint8 standard, address boundAddress, uint256 tokenId) returns (bytes32)",
   "function counterfactualUnsetAgentWallet(uint8 standard, address boundAddress, uint256 tokenId) returns (bytes32)",
+  // A registered agent's wallet on the ERC-8004 registry: forwarded there, which wants the wallet's signature.
+  "function identityRegistry() view returns (address)",
+  "function setAgentWallet(uint256 agentId, address newWallet, uint256 deadline, bytes signature)",
+  "function unsetAgentWallet(uint256 agentId)",
   "function setWalletUBID(uint8 standard, address boundAddress, uint256 tokenId) returns (bytes32)",
   "function clearWalletUBID()",
   "function attest(uint8 attestationType, bytes32 ubid, bytes32 variant, bytes data)",
   "function confirmAdditionalAccount(bytes32 ubid)",
   "function revoke(bytes32 attestationId)",
+]);
+
+/** The ERC-8004 registry, as far as signing for an agent's wallet needs it. */
+export const registryAbi = parseAbi([
+  "function eip712Domain() view returns (bytes1 fields, string name, string version, uint256 chainId, address verifyingContract, bytes32 salt, uint256[] extensions)",
+  "function ownerOf(uint256 agentId) view returns (address)",
 ]);
 
 export const erc721Abi = parseAbi([
