@@ -40,11 +40,26 @@ describe("our copies of pictures", () => {
     expect(await savePicture(src)).toBe(true);
     expect(shownPicture(src)).toBe(`/pic/${pictureKey(src)}.webp`);
     expect((await sharp((await readPicture(pictureKey(src)))!).metadata()).format).toBe("webp");
-    // Inline pictures are already in the record.
+    // A short inline picture is already in the record.
     expect(shownPicture("data:image/svg+xml;base64,AAAA")).toBe("data:image/svg+xml;base64,AAAA");
     // A restart finds the copies on disk.
     configurePictures(dir);
     expect(shownPicture(src)).toBe(`/pic/${pictureKey(src)}.webp`);
+  });
+
+  it("copies a long inline picture without asking the network, and serves the copy in its place", async () => {
+    setPictureFetch(async (input) => (asked.push(String(input)), reply(null, 500)));
+    const src = `data:image/png;base64,${(await sharp({ create: { width: 600, height: 600, channels: 3, background: "#808080", noise: { type: "gaussian", mean: 128, sigma: 60 } } }).png().toBuffer()).toString("base64")}`;
+    expect(src.length).toBeGreaterThan(100_000);
+    expect(shownPicture(src)).toBe(src);
+    warmPictures([src]);
+    while (picturesWaiting() > 0) await new Promise((r) => setTimeout(r, 5));
+    expect(asked).toEqual([]);
+    expect(shownPicture(src)).toBe(`/pic/${pictureKey(src)}.webp`);
+    expect((await sharp((await readPicture(pictureKey(src)))!).metadata()).width).toBe(512);
+    const svg = `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40">${'<rect width="4" height="4"/>'.repeat(400)}</svg>`)}`;
+    expect(await savePicture(svg)).toBe(true);
+    expect(shownPicture(svg)).toMatch(/^\/pic\//);
   });
 
   it("refreshes a web picture after a day, and keeps the copy when the source has gone", async () => {

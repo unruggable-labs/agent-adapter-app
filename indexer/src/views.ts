@@ -271,7 +271,8 @@ export class ViewCache {
       // The token's own picture; the collection's where the token has none (yet). Our copy of
       // it once the worker has saved one (pictures.ts).
       image: shownPicture(card?.image ?? c?.collection?.image ?? null),
-      card,
+      // The card's picture is our copy too: a long inline one would otherwise ride in every list row.
+      card: card?.image ? { ...card, image: shownPicture(card.image)! } : card,
       cardStatus: this.cardStatus(id),
       collection: c?.collection ? { ...c.collection, image: shownPicture(c.collection.image) } : null,
       standardName: STANDARD_NAMES[id.standard],

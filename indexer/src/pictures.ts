@@ -17,7 +17,9 @@ import { fetchContent } from "./gateway.js";
  * `/pic/<key>.webp`. The API hands out that path once the copy exists, and the picture's own
  * address until then. Content-addressed pictures (ipfs, ar) never change, so they are saved once;
  * a web address is saved again after a day, and a failed refresh keeps the copy we have.
- * Inline `data:` pictures are already in the record and are left alone.
+ * A short inline `data:` picture is already in the record and is left alone. A long one - some
+ * collections put an 800 KB GIF in the token's metadata - is copied like the rest, decoded rather
+ * than fetched, so a list of 25 records doesn't carry megabytes of pictures in its JSON.
  */
 
 const SIZE = 512;
@@ -25,6 +27,8 @@ const SIZE = 512;
 const SMALL = 128;
 const FETCH_TIMEOUT_MS = 15_000;
 const MAX_BYTES = 25_000_000;
+/** An inline picture longer than this is copied and served from /pic; a shorter one stays in the JSON. */
+const INLINE_MAX = 4096;
 const REFRESH_MS = 24 * 60 * 60_000;
 /** Pictures fetched at once. Gentle: the gateways and the projects' servers are shared. */
 const CONCURRENCY = 3;
@@ -56,12 +60,15 @@ export function pictureKey(src: string): string {
   return createHash("sha256").update(src).digest("hex").slice(0, 40);
 }
 
-const contentAddressed = (src: string) => /^\/(ipfs|ar)\//.test(src);
+const inline = (src: string) => src.startsWith("data:");
+const leftInline = (src: string) => inline(src) && src.length <= INLINE_MAX;
+/** Pictures that can never change: saved once. An inline picture's key is a hash of the picture itself. */
+const contentAddressed = (src: string) => inline(src) || /^\/(ipfs|ar)\//.test(src);
 
 /** What the browser should load for a picture: our copy once there is one, else the picture itself. */
 export function shownPicture(src: string | null | undefined): string | null {
   if (!src) return null;
-  if (src.startsWith("data:")) return src;
+  if (leftInline(src)) return src;
   const key = pictureKey(src);
   return saved.has(key) ? `/pic/${key}.webp` : src;
 }
@@ -77,7 +84,7 @@ export function warmPictures(srcs: Iterable<string | null | undefined>): void {
   if (!dir) return;
   const now = Date.now();
   for (const src of srcs) {
-    if (!src || src.startsWith("data:") || queued.has(src)) continue;
+    if (!src || leftInline(src) || queued.has(src)) continue;
     if ((failedAt.get(src) ?? 0) + RETRY_MS > now) continue;
     // Content-addressed and saved: nothing can change. A web picture is checked for its age when its turn comes.
     if (contentAddressed(src) && saved.has(pictureKey(src))) continue;
@@ -133,6 +140,7 @@ export async function savePicture(src: string): Promise<boolean> {
 async function fetchOriginal(src: string): Promise<Buffer | null> {
   const own = /^\/(ipfs|ar)\/(.+)$/.exec(src);
   if (own) return (await fetchContent(own[1] as "ipfs" | "ar", own[2]))?.body ?? null;
+  if (inline(src)) return decodeInline(src);
   if (!/^https?:\/\//.test(src)) return null;
   try {
     const res = await fetchImpl(src, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS), redirect: "follow", headers: { accept: "image/*" } });
@@ -140,6 +148,18 @@ async function fetchOriginal(src: string): Promise<Buffer | null> {
     if (Number(res.headers.get("content-length") ?? 0) > MAX_BYTES) return null;
     const body = Buffer.from(await res.arrayBuffer());
     return body.length > MAX_BYTES ? null : body;
+  } catch {
+    return null;
+  }
+}
+
+/** The bytes of a `data:` picture, base64 or percent-encoded. Null when it isn't well formed. */
+function decodeInline(src: string): Buffer | null {
+  const comma = src.indexOf(",");
+  if (comma < 0) return null;
+  try {
+    const body = src.slice(comma + 1);
+    return /;base64$/i.test(src.slice(0, comma)) ? Buffer.from(body, "base64") : Buffer.from(decodeURIComponent(body), "utf8");
   } catch {
     return null;
   }
