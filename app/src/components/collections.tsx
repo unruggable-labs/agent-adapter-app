@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { CollectionRow, Identity } from "../lib/api";
 import { useApp } from "../lib/app-state";
-import { displayName, shortTokenId } from "../lib/chain";
+import { displayName, plural, shortTokenId } from "../lib/chain";
 import { ChainTag } from "./chains";
 import { markBackground, registrationOf, RegistrationMark } from "./ui";
 
@@ -59,6 +59,7 @@ export function CollectionTile({ c }: { c: CollectionRow }) {
 export function TokenTile({ id }: { id: Identity }) {
   const { navigate } = useApp();
   const href = `/identity/${id.ubid}`;
+  const stars = id.reputation.stars;
   return (
     <a
       className="tile"
@@ -68,7 +69,13 @@ export function TokenTile({ id }: { id: Identity }) {
         navigate(href);
       }}
     >
-      <TileImage image={id.image} seed={id.ubid} />
+      <span className="tile-pic">
+        <TileImage image={id.image} seed={id.ubid} />
+        {/* Shown at zero too, with a hollow star: an empty count is an invitation to add the first. */}
+        <span className="tile-stars num" role="img" aria-label={plural(stars, "star")} title={plural(stars, "star")}>
+          {stars.toLocaleString()} <span aria-hidden>{stars > 0 ? "★" : "☆"}</span>
+        </span>
+      </span>
       <span className="tile-body">
         <span className="tile-name" title={displayName(id)}>{displayName(id)}</span>
         <span className="row spread tile-meta">
