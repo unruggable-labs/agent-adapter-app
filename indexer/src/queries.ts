@@ -117,6 +117,14 @@ function matchesHex(views: ViewCache, id: IdentityState, q: string): boolean {
   return id.ubid.startsWith(q) || id.boundAddress.startsWith(q) || !!id.agentWallet?.startsWith(q) || !!views.holder(id)?.startsWith(q);
 }
 
+/** What a record is called in a list, as the app shows it: the agent's name, else the token's label. */
+const nameOf = (views: ViewCache, id: IdentityState): string => {
+  const s = views.summary(id);
+  return s.agentName ?? s.subjectLabel ?? "";
+};
+/** Names in order as people read them: no case, and "#2" before "#10". */
+const byName = new Intl.Collator("en", { numeric: true, sensitivity: "base" }).compare;
+
 const isHex = (q: string) => /^0x[0-9a-f]{1,64}$/.test(q);
 const isAddress = (q: string) => /^0x[0-9a-f]{40}$/.test(q);
 
@@ -135,7 +143,8 @@ export type Registration = "registered" | "counterfactual" | "unclaimed";
 export const registrationOf = (i: IdentityState): Registration => (i.agentIds.length > 0 ? "registered" : i.claimed ? "counterfactual" : "unclaimed");
 
 /** A page of identities, newest first. Filters: standard (names, comma-separated), registration
- *  (registered, counterfactual, unclaimed, comma-separated), bound, tokenId, q. */
+ *  (registered, counterfactual, unclaimed, comma-separated), bound, tokenId, q. `sort=stars` puts
+ *  the most starred first, `sort=tokenId` the lowest token id, `sort=name` by name; ties stay newest first. */
 export function listIdentities(chains: ChainScope[], p: URLSearchParams): Page<ChainIdentityView> {
   const { limit, offset } = paging(p);
   const standards = names(p, "standard");
@@ -166,6 +175,17 @@ export function listIdentities(chains: ChainScope[], p: URLSearchParams): Page<C
     },
     (i) => i.created,
   );
+  const sort = p.get("sort");
+  if (sort === "stars") {
+    const stars = new Map(chains.map((c) => [c, c.store.starCounts()]));
+    const of = (r: (typeof rows)[number]) => stars.get(r.c)!.get(r.row.ubid) ?? 0;
+    rows.sort((a, b) => of(b) - of(a)); // stable: equal counts keep newest first
+  } else if (sort === "tokenId") {
+    rows.sort((a, b) => (a.row.tokenId < b.row.tokenId ? -1 : a.row.tokenId > b.row.tokenId ? 1 : 0));
+  } else if (sort === "name") {
+    const named = new Map(rows.map((r) => [r.row, nameOf(r.c.views, r.row)]));
+    rows.sort((a, b) => byName(named.get(a.row)!, named.get(b.row)!));
+  }
   return { items: rows.slice(offset, offset + limit).map(({ c, row }) => viewOf(c, row)), total: rows.length, offset, limit };
 }
 
@@ -471,7 +491,9 @@ export interface CollectionTokenRow {
 
 /**
  * A page of a collection's tokens, lowest id first, bound or not. `holder` keeps one address's
- * tokens, `bound` (yes, no) the ones with or without a record, `q` a token id or part of a name.
+ * tokens, `bound` (yes, no) the ones with or without a record, `q` a token id or part of a name,
+ * `sort=stars` the most starred first, then the other tokens with a record, then the unbound;
+ * `sort=name` by name, the tokens whose name hasn't been read yet last.
  * The unbound tokens on the page are queued for their names and pictures (tokens.ts): the request
  * reads nothing, and a later one finds them.
  */
@@ -495,6 +517,20 @@ export function listCollectionTokens(c: ChainScope, raw: string, p: URLSearchPar
     if (numeric !== null) return t.toString() === numeric || !!record?.agentIds.some((a) => a.toString() === numeric);
     return !!inv.token(address, t)!.name?.toLowerCase().includes(q) || (!!record && matchesText(c.views, record, q));
   });
+  if (p.get("sort") === "stars") {
+    const stars = c.store.starCounts();
+    // A token with a record ranks above one without, even at no stars: -1 is "nothing to star".
+    const of = (t: bigint) => { const r = records.get(t); return r ? stars.get(r.ubid) ?? 0 : -1; };
+    ids = [...ids].sort((a, b) => of(b) - of(a)); // stable: equal counts stay in id order
+  }
+  if (p.get("sort") === "name") {
+    // A record's name, else the token's own; a token whose metadata hasn't been read has none yet and trails, in id order.
+    const named = new Map(ids.map((t) => { const r = records.get(t); return [t, r ? nameOf(c.views, r) : inv.token(address, t)!.name]; }));
+    ids = [...ids].sort((a, b) => {
+      const x = named.get(a), y = named.get(b);
+      return x && y ? byName(x, y) : x ? -1 : y ? 1 : 0;
+    });
+  }
   const page = ids.slice(offset, offset + limit);
   inv.wantMetadata(address, page.filter((t) => !records.has(t)));
   return {

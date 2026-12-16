@@ -36,6 +36,16 @@ export function CollectionPage({ chain, address }: { chain: string; address: str
     if (next === "agents") p.delete("show");
     else p.set("show", next);
     p.delete("page");
+    p.delete("sort"); // the two lists have different orders to offer
+  });
+  // The order, in the URL too. Agents come newest first and tokens lowest id first unless it says otherwise.
+  const sortAsked = params.get("sort");
+  const agentSort = sortAsked === "stars" || sortAsked === "tokenId" || sortAsked === "name" ? sortAsked : undefined;
+  const tokenSort = sortAsked === "stars" || sortAsked === "name" ? sortAsked : undefined;
+  const setSort = (next: string) => setSearchParams((p) => {
+    if (next) p.set("sort", next);
+    else p.delete("sort");
+    p.delete("page");
   });
   const [typed, setTyped] = useState(q);
   useEffect(() => setTyped(q), [q, addr, chain]);
@@ -50,13 +60,13 @@ export function CollectionPage({ chain, address }: { chain: string; address: str
   }, [typed, q, addr, chain]);
   const { data: c, status, error } = useLive(() => api.collection(addr, chain), [addr, chain]);
   const { data: agents, status: agentsStatus } = useLive(
-    () => (show === "agents" ? api.identities({ bound: addr, chain: [chain], standard: TOKEN_STANDARDS, limit: PAGE_SIZE, offset: page * PAGE_SIZE, q: q || undefined }) : null),
-    [addr, chain, page, q, show],
+    () => (show === "agents" ? api.identities({ bound: addr, chain: [chain], standard: TOKEN_STANDARDS, limit: PAGE_SIZE, offset: page * PAGE_SIZE, q: q || undefined, sort: agentSort }) : null),
+    [addr, chain, page, q, show, agentSort],
   );
   const holder = show === "mine" ? signer?.address.toLowerCase() : undefined;
   const { data: every, status: everyStatus } = useLive(
-    () => (show === "all" || (show === "mine" && holder) ? api.collectionTokens(addr, chain, { limit: PAGE_SIZE, offset: page * PAGE_SIZE, q: q || undefined, holder }) : null),
-    [addr, chain, page, q, show, holder],
+    () => (show === "all" || (show === "mine" && holder) ? api.collectionTokens(addr, chain, { limit: PAGE_SIZE, offset: page * PAGE_SIZE, q: q || undefined, holder, sort: tokenSort }) : null),
+    [addr, chain, page, q, show, holder, tokenSort],
   );
 
   if (!c && status === "loading") return <ProfileSkeleton />;
@@ -110,6 +120,13 @@ export function CollectionPage({ chain, address }: { chain: string; address: str
         {q && <button className="btn btn-ghost btn-sm" onClick={() => setTyped("")}>Clear</button>}
         {q && tokens && <span className="hint" style={{ margin: 0 }}>{tokens.total.toLocaleString()} {tokens.total === 1 ? "match" : "matches"}</span>}
         <span style={{ flex: 1 }} />
+        <select className="select" aria-label="Order" style={{ width: "auto" }} value={(view === "agents" ? agentSort : tokenSort) ?? ""} onChange={(e) => setSort(e.target.value)}>
+          {view === "agents" && <option value="">Newest first</option>}
+          {view !== "agents" && <option value="">By token ID</option>}
+          <option value="stars">Most stars</option>
+          <option value="name">By name</option>
+          {view === "agents" && <option value="tokenId">By token ID</option>}
+        </select>
         {listable && (
           <div className="seg" role="group" aria-label="Which tokens to show">
             <button className={view === "agents" ? "active" : ""} onClick={() => setShow("agents")}>Agents</button>
@@ -122,7 +139,14 @@ export function CollectionPage({ chain, address }: { chain: string; address: str
       {view !== "agents" && listing?.state === "listing" && (
         <p className="hint" style={{ margin: "0 0 12px" }}>Still reading this collection's tokens - {listing.tokens.toLocaleString()} so far.</p>
       )}
-      {needsWallet ? <div className="empty">Connect a wallet to see the tokens you hold here.</div>
+      {needsWallet ? (
+        <div className="empty-icon">
+          <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M4 7.5A2.5 2.5 0 0 1 6.5 5H17a2 2 0 0 1 2 2v1" /><path d="M4 7.5V17a2.5 2.5 0 0 0 2.5 2.5H18a2 2 0 0 0 2-2V10a2 2 0 0 0-2-2H6.5A2.5 2.5 0 0 1 4 7.5Z" /><path d="M16 13.75h.01" />
+          </svg>
+          <span>Connect a wallet to see the tokens you hold here.</span>
+        </div>
+      )
         : !tokens && tokensStatus === "error" ? <div className="empty">Can't load this collection's {view === "agents" ? "agents" : "tokens"}. Retrying automatically.</div>
         : tokens?.total === 0 ? (
           <div className="empty">

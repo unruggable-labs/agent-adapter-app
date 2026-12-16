@@ -259,6 +259,8 @@ export interface CollectionTokensQuery {
   /** Only this address's tokens. */
   holder?: string;
   bound?: "yes" | "no";
+  /** Lowest token id first unless: the most starred first, or by name. */
+  sort?: "stars" | "name";
 }
 
 export interface CollectionsQuery {
@@ -282,6 +284,8 @@ export interface IdentitiesQuery {
   bound?: string;
   tokenId?: string;
   q?: string;
+  /** Newest first unless: the most starred first, the lowest token id, or by name. */
+  sort?: "stars" | "tokenId" | "name";
 }
 
 export interface AttestationsQuery {

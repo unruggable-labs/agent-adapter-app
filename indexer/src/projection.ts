@@ -478,6 +478,24 @@ export class ProjectionStore {
     return best;
   }
 
+  /**
+   * Every record's star count, in one pass over the statements: the same rule as `reputation`
+   * (each attester's latest live STAR, counted where it is 1), for sorting a whole list by stars
+   * without folding each record's reputation.
+   */
+  starCounts(): Map<Hex, number> {
+    const latest = new Map<string, AttestationRecord>();
+    for (const a of this.attestations.values()) {
+      if (a.revoked || a.attestationType !== AttestationType.STAR) continue;
+      const key = `${a.ubid}:${a.attester}`;
+      const best = latest.get(key);
+      if (!best || later(a.order, best.order)) latest.set(key, a);
+    }
+    const out = new Map<Hex, number>();
+    for (const a of latest.values()) if (ProjectionStore.payloadByte(a.data) === 1) out.set(a.ubid, (out.get(a.ubid) ?? 0) + 1);
+    return out;
+  }
+
   private attestersOf(ubid: Hex, type: AttestationType): Set<Address> {
     const out = new Set<Address>();
     for (const a of this.attestations.values()) {

@@ -155,5 +155,7 @@ describe("token inventory", () => {
     expect(listCollectionTokens(c, PUNKS, new URLSearchParams({ holder: ALICE })).items.map((t) => t.tokenId)).toEqual(["1", "3"]);
     expect(listCollectionTokens(c, PUNKS, new URLSearchParams({ bound: "no", q: "3" })).items.map((t) => t.tokenId)).toEqual(["3"]);
     expect(listCollectionTokens(c, PUNKS, new URLSearchParams({ bound: "yes" })).items.map((t) => t.tokenId)).toEqual(["2"]);
+    // By stars: the token with a record leads, even with none yet; the unbound follow in id order.
+    expect(listCollectionTokens(c, PUNKS, new URLSearchParams({ sort: "stars" })).items.map((t) => t.tokenId)).toEqual(["2", "1", "3"]);
   });
 });

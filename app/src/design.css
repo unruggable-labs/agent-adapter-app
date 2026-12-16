@@ -607,6 +607,11 @@ input, textarea, select { font: inherit; color: inherit; }
 @keyframes fade { from { opacity: 0; transform: translateY(2px); } to { opacity: 1; } }
 
 .empty { color: var(--text-3); font-size: 12.5px; padding: 24px 0; text-align: center; }
+/* An empty state with its icon above the line, in the middle of the space the list would take. */
+.empty-icon {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
+  min-height: 260px; color: var(--text-3); font-size: 12.5px; text-align: center;
+}
 
 .skel {
   display: inline-block; height: 9px; vertical-align: middle;

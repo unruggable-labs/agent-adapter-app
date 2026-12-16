@@ -202,7 +202,7 @@ ${api("identities?limit=25&offset=0", "profiles, newest first. Filters: `q`, `st
 ${api("attestations?limit=25&offset=0", "statements, newest first. Filters: `type`, `standard`, `attester`, `ubid`.")}
 ${api("collections?limit=25&offset=0", "the collections agent profiles are bound to, the most profiles first: name, picture, counts. `sort=newest` for the newest first, `q` to match a name or address.")}
 ${api("collection/<contract>", "one collection, on each chain it's on. Its profiles: `identities?bound=<contract>`. `listing` says whether all its tokens are listed.")}
-${api("collection/<contract>/tokens?limit=25&offset=0", "every token of an ERC-721 collection, lowest id first, bound or not: holder, name, picture, and the profile bound to it (`identity`, null when nobody has bound it). `holder` for one address's tokens, `bound` (yes, no), `q` for a token id or name.")}
+${api("collection/<contract>/tokens?limit=25&offset=0", "every token of an ERC-721 collection, lowest id first, bound or not: holder, name, picture, and the profile bound to it (`identity`, null when nobody has bound it). `holder` for one address's tokens, `bound` (yes, no), `q` for a token id or name, `sort=stars` for the most starred first, `sort=name` by name.")}
 ${api("overview", "totals, and each chain's figures and indexing status.")}
 
 A UBID is a profile's permanent id: a hash of the chain, the adapter and what the profile is bound to. Pages are at ${origin}/identity/<ubid>, ${origin}/address/<address>, ${origin}/collection/<chain>/<contract> and ${origin}/attestation/<id>.
