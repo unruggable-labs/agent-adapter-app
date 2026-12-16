@@ -2,6 +2,7 @@ import type { Address, Hex } from "viem";
 import type { AttestationRecord, IdentityState, OrderKey, ProjectionStore } from "./projection.js";
 import { ACCOUNT_STANDARDS, ATTESTATION_TYPE_NAMES, AttestationType, Standard, STANDARD_NAMES } from "./ubid.js";
 import { shownPicture } from "./pictures.js";
+import type { ListingState, TokenInventory } from "./tokens.js";
 import type { IdentityView, ViewCache } from "./views.js";
 
 /**
@@ -27,6 +28,8 @@ export interface ChainScope {
   label: string;
   store: ProjectionStore;
   views: ViewCache;
+  /** Every token of the collections records are bound to, where the chain keeps the lists (tokens.ts). */
+  tokens?: TokenInventory;
   /** When the block an order key points into was made, unix seconds, or null if unknown. */
   timeOf(order: OrderKey): number | null;
 }
@@ -374,6 +377,12 @@ export interface CollectionRow {
   previews: string[];
   /** Its newest identity. */
   latest: OrderKey;
+  /**
+   * The list of all its tokens, bound or not (`/collection/<address>/tokens`): `listed`, `listing`
+   * (first read under way), `unlisted` (its ids can't be enumerated) or `toobig`, with how many
+   * are known. Null where no list is kept - not an ERC-721, or not looked at yet.
+   */
+  listing: { state: ListingState; tokens: number } | null;
 }
 
 const PREVIEWS = 4;
@@ -418,6 +427,7 @@ function collectionRow(c: ChainScope, address: Address, ids: IdentityState[]): C
     registered: ids.filter((i) => i.agentIds.length > 0).length,
     previews: previews.map((p) => shownPicture(p)!),
     latest: newest[0].created,
+    listing: c.tokens?.listing(address) ?? null,
   };
 }
 
@@ -444,4 +454,55 @@ export function collectionView(chains: ChainScope[], raw: string): CollectionRow
     const ids = [...c.store.identities.values()].filter((i) => i.boundAddress === address && !ACCOUNT_STANDARDS.has(i.standard));
     return ids.length ? [collectionRow(c, address, ids)] : [];
   });
+}
+
+/** One token of a collection: who holds it, what it calls itself, and the record bound to it, if any. */
+export interface CollectionTokenRow {
+  chain: string;
+  address: Address;
+  tokenId: string;
+  holder: Address;
+  /** From the token's own metadata, read once a page has shown it; null until then. */
+  name: string | null;
+  image: string | null;
+  /** The record bound to this token under ERC-721, or null: nobody has bound it yet. */
+  identity: ChainIdentityView | null;
+}
+
+/**
+ * A page of a collection's tokens, lowest id first, bound or not. `holder` keeps one address's
+ * tokens, `bound` (yes, no) the ones with or without a record, `q` a token id or part of a name.
+ * The unbound tokens on the page are queued for their names and pictures (tokens.ts): the request
+ * reads nothing, and a later one finds them.
+ */
+export function listCollectionTokens(c: ChainScope, raw: string, p: URLSearchParams): Page<CollectionTokenRow> & { listing: { state: ListingState; tokens: number } | null } {
+  const { limit, offset } = paging(p);
+  const address = raw.toLowerCase() as Address;
+  const inv = c.tokens;
+  const listing = inv?.listing(address) ?? null;
+  if (!inv || !listing) return { items: [], total: 0, offset, limit, listing };
+  const records = new Map<bigint, IdentityState>();
+  for (const id of c.store.identities.values()) if (id.boundAddress === address && id.standard === Standard.ERC721) records.set(id.tokenId, id);
+  const holder = p.get("holder")?.toLowerCase();
+  const bound = p.get("bound");
+  const q = p.get("q")?.trim().toLowerCase();
+  const numeric = q && /^#?\d+$/.test(q) ? q.replace(/^#/, "") : null;
+  let ids = inv.ids(address);
+  if (holder) ids = ids.filter((t) => inv.token(address, t)!.holder === holder);
+  if (bound === "yes" || bound === "no") ids = ids.filter((t) => records.has(t) === (bound === "yes"));
+  if (q) ids = ids.filter((t) => {
+    const record = records.get(t);
+    if (numeric !== null) return t.toString() === numeric || !!record?.agentIds.some((a) => a.toString() === numeric);
+    return !!inv.token(address, t)!.name?.toLowerCase().includes(q) || (!!record && matchesText(c.views, record, q));
+  });
+  const page = ids.slice(offset, offset + limit);
+  inv.wantMetadata(address, page.filter((t) => !records.has(t)));
+  return {
+    items: page.map((t) => {
+      const fact = inv.token(address, t)!;
+      const record = records.get(t);
+      return { chain: c.slug, address, tokenId: t.toString(), holder: fact.holder, name: fact.name, image: shownPicture(fact.image), identity: record ? viewOf(c, record) : null };
+    }),
+    total: ids.length, offset, limit, listing,
+  };
 }

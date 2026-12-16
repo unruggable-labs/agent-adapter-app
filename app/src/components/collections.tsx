@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { CollectionRow, Identity } from "../lib/api";
+import type { CollectionRow, CollectionToken, Identity } from "../lib/api";
 import { useApp } from "../lib/app-state";
 import { displayName, plural, shortTokenId } from "../lib/chain";
 import { ChainTag } from "./chains";
@@ -82,6 +82,41 @@ export function TokenTile({ id }: { id: Identity }) {
           {/* The name already carries the token id; this says how the agent exists. */}
           <span>{id.agentIds.length ? `ERC-8004 #${id.agentIds[id.agentIds.length - 1]}` : id.claimed ? "counterfactual" : `token #${shortTokenId(id.tokenId)}`}</span>
           <RegistrationMark r={registrationOf(id)} />
+        </span>
+      </span>
+    </a>
+  );
+}
+
+/** Where a token of a collection gets bound: the create page with the token filled in. The standard
+ *  goes with it - the same token under another standard would be a different record. */
+export const bindPath = (c: { chain: string; address: string; standardName: string }, tokenId?: string) =>
+  `/create?${new URLSearchParams({ chain: c.chain, address: c.address, standard: c.standardName, ...(tokenId !== undefined ? { tokenId } : {}) })}`;
+
+/** A token nobody has bound yet: its picture, held back, and the way to bind it. */
+export function UnboundTile({ t, collection, mine }: { t: CollectionToken; collection: CollectionRow; mine: boolean }) {
+  const { navigate } = useApp();
+  const href = bindPath(collection, t.tokenId);
+  const name = t.name ?? `${collection.name} #${shortTokenId(t.tokenId)}`;
+  return (
+    <a
+      className="tile tile-unbound"
+      href={href}
+      onClick={(e) => {
+        e.preventDefault();
+        navigate(href);
+      }}
+    >
+      <span className="tile-pic">
+        {/* Until its own picture has been read, the collection's stands in. */}
+        <TileImage image={t.image ?? collection.image} seed={`${t.address}:${t.tokenId}`} />
+        {mine && <span className="tile-flag">Yours</span>}
+      </span>
+      <span className="tile-body">
+        <span className="tile-name" title={name}>{name}</span>
+        <span className="row spread tile-meta">
+          <span>Not bound yet</span>
+          <span className="tile-bind">Bind</span>
         </span>
       </span>
     </a>

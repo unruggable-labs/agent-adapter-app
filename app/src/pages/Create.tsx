@@ -127,10 +127,33 @@ function suggest(kind: Kind, f: Facts, you: Address | null): { standard: number;
 
 type Path = "wallet" | "developer";
 
+/**
+ * A link can carry the token to bind: /create?chain=ethereum&address=0x…&tokenId=7&standard=ERC721.
+ * A collection's page links here for its own tokens, so a holder only signs. The standard comes
+ * with the link because it is part of the UBID: the same token under another standard would be a
+ * different record, outside the collection. Read once, when the page opens.
+ */
+interface Prefill {
+  chain: string | null;
+  address: string;
+  tokenId: string;
+  standard: number | null;
+}
+
+function readPrefill(): Prefill | null {
+  const p = new URLSearchParams(location.search);
+  const address = (p.get("address") ?? "").trim();
+  if (!isAddress(address)) return null;
+  const tokenId = (p.get("tokenId") ?? "").trim();
+  const standard = STANDARDS.find((s) => s.name === (p.get("standard") ?? "").toUpperCase() && OFFERED.token.includes(s.standard));
+  return { chain: p.get("chain"), address: address.toLowerCase(), tokenId: /^\d+$/.test(tokenId) ? tokenId : "", standard: standard?.standard ?? null };
+}
+
 /** The root question: will this identity be created by signing here, or by a contract? */
 export function CreatePage() {
-  const [path, setPath] = useState<Path | null>(null);
-  const chain = useCreateChain();
+  const [prefill] = useState(readPrefill);
+  const [path, setPath] = useState<Path | null>(prefill ? "wallet" : null);
+  const chain = useCreateChain(prefill?.chain ?? null);
   return (
     <div className="page fade-in">
       <h1 className="page-title">Create an identity</h1>
@@ -152,7 +175,7 @@ export function CreatePage() {
         />
       </Step>
 
-      {chain.value && path === "wallet" && <WalletFlow key={chain.value} chain={chain.value} />}
+      {chain.value && path === "wallet" && <WalletFlow key={chain.value} chain={chain.value} prefill={prefill} />}
       {chain.value && path === "developer" && <DeveloperFlow key={chain.value} chain={chain.value} />}
     </div>
   );
@@ -164,11 +187,12 @@ export function CreatePage() {
  * chain otherwise - the thing being bound (a token, a contract) lives on one chain, and the
  * identity has to live there too.
  */
-function useCreateChain(): { value: NetworkId | null; offered: NetworkId[]; set: (c: NetworkId) => void } {
+function useCreateChain(asked: string | null): { value: NetworkId | null; offered: NetworkId[]; set: (c: NetworkId) => void } {
   const { overview } = useApp();
   const { chainId } = useAccount();
   const offered = HOME_ID ? [HOME_ID] : (overview?.chains?.map((c) => c.chain) ?? []);
-  const [picked, setPicked] = useState<NetworkId | null>(null);
+  // A link's chain counts as picked: it wins over the wallet's chain once the chains are known.
+  const [picked, setPicked] = useState<NetworkId | null>(asked as NetworkId | null);
   const walletChain = offered.find((c) => NETWORKS[c]?.chain.id === chainId) ?? null;
   const value = picked && offered.includes(picked) ? picked : walletChain ?? offered[0] ?? null;
   return { value, offered, set: setPicked };
@@ -194,17 +218,18 @@ function ChainChoice({ chain, chains, onChange }: { chain: NetworkId | null; cha
 }
 
 /** Steps 2 to 5 for someone who will sign from the connected wallet. */
-function WalletFlow({ chain }: { chain: NetworkId }) {
+function WalletFlow({ chain, prefill }: { chain: NetworkId; prefill: Prefill | null }) {
   const { signer, overview, navigate, refresh, toast } = useApp();
-  const [kind, setKind] = useState<Kind | null>(null);
-  const [address, setAddress] = useState("");
-  const [tokenIdText, setTokenIdText] = useState("");
+  const [kind, setKind] = useState<Kind | null>(prefill ? "token" : null);
+  const [address, setAddress] = useState(prefill?.address ?? "");
+  const [tokenIdText, setTokenIdText] = useState(prefill?.tokenId ?? "");
   const [facts, setFacts] = useState<Facts | null>(null);
   const [probing, setProbing] = useState(false);
   const [standard, setStandard] = useState<number | null>(null);
   const [authorized, setAuthorized] = useState<boolean | null>(null);
   const [ubid, setUbid] = useState<Hex | null>(null);
-  const [mode, setMode] = useState<Mode>("claim");
+  // A link in is a holder joining a collection's agents, and those are registered: start there.
+  const [mode, setMode] = useState<Mode>(prefill ? "register" : "claim");
   const [uri, setUri] = useState("");
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState<Hex | null>(null);
@@ -229,7 +254,9 @@ function WalletFlow({ chain }: { chain: NetworkId }) {
       .then((f) => {
         if (cancelled) return;
         setFacts(f);
-        setStandard(suggest(kind!, f, signer?.address ?? null).standard);
+        // The link's standard holds for the link's contract, whichever of its tokens this is.
+        const linked = kind === "token" && prefill?.standard != null && bound === prefill.address ? prefill.standard : null;
+        setStandard(linked ?? suggest(kind!, f, signer?.address ?? null).standard);
       })
       .finally(() => !cancelled && setProbing(false));
     return () => {

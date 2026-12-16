@@ -1,6 +1,6 @@
 import type { Address, Hex } from "viem";
 import type { EventLog } from "./eventlog.js";
-import { addressView, attestationView, collectionView, findIdentity, listAttestations, listCollections, listIdentities, search, viewOf, type ChainScope } from "./queries.js";
+import { addressView, attestationView, collectionView, findIdentity, listAttestations, listCollections, listCollectionTokens, listIdentities, search, viewOf, type ChainScope } from "./queries.js";
 import type { ChainStatus } from "./runtime.js";
 import { BUCKETS, METRICS, overview as statsOverview, projects as statsProjects, projectsCsv, series as statsSeries, windowFrom, type Bucket, type Metric, type ProjectRow } from "./stats.js";
 import { ATTESTATION_TYPE_NAMES } from "./ubid.js";
@@ -103,6 +103,12 @@ export async function handleApi(all: ApiChain[], subpath: string): Promise<ApiRe
   }
   if (head === "collection" && arg) {
     if (!/^0x[0-9a-fA-F]{40}$/.test(arg)) return { status: 400, body: toJson({ error: "not an address", address: arg }) };
+    if (parts[2] === "tokens") {
+      // A contract is a collection on one chain: the first of the asked-for chains that has it.
+      const c = chains.find((x) => collectionView([x], arg).length > 0);
+      if (!c) return { status: 404, body: toJson({ error: "no identities are bound to this contract's tokens", address: arg.toLowerCase() }) };
+      return { status: 200, body: toJson(listCollectionTokens(c, arg, params)) };
+    }
     const rows = collectionView(chains, arg);
     if (!rows.length) return { status: 404, body: toJson({ error: "no identities are bound to this contract's tokens", address: arg.toLowerCase() }) };
     return { status: 200, body: toJson({ collections: rows }) };

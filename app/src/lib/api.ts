@@ -228,6 +228,37 @@ export interface CollectionRow {
   /** Up to four of its newest tokens' pictures. */
   previews: string[];
   latest: Order;
+  /** The list of all its tokens, bound or not: where it stands and how many are known. Null where
+   *  no list is kept (not an ERC-721, not read yet, or an older indexer). */
+  listing?: TokenListing | null;
+}
+
+/** listed: complete. listing: the first read is under way. unlisted: its token ids can't be enumerated. toobig: over the size listed. */
+export interface TokenListing {
+  state: "listed" | "listing" | "unlisted" | "toobig";
+  tokens: number;
+}
+
+/** One token of a collection, with the identity bound to it, if any. */
+export interface CollectionToken {
+  chain: string;
+  address: Address;
+  tokenId: string;
+  holder: Address;
+  /** From the token's own metadata; null until the indexer has read it. */
+  name: string | null;
+  image: string | null;
+  identity: Identity | null;
+}
+
+export interface CollectionTokensQuery {
+  limit?: number;
+  offset?: number;
+  /** A token id, or part of a name. */
+  q?: string;
+  /** Only this address's tokens. */
+  holder?: string;
+  bound?: "yes" | "no";
 }
 
 export interface CollectionsQuery {
@@ -380,6 +411,9 @@ export const api = {
       if (!r.collections[0]) throw new NotFound(address);
       return r.collections[0];
     }),
+  /** A page of a collection's tokens, lowest id first, bound or not. */
+  collectionTokens: (address: string, chain: string, query: CollectionTokensQuery = {}) =>
+    get<Page<CollectionToken> & { listing: TokenListing | null }>(`/collection/${address}/tokens${qs({ ...query, chain: [chain] })}`),
   history: (ubid: string) => get<HistoryEntry[]>(`/history/${ubid}`),
   /** A page of statements, newest first, each with the identity it is about. */
   attestations: (query: AttestationsQuery = {}) => get<Page<AttestationRow>>(`/attestations${qs(query)}`),

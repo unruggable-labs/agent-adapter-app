@@ -26,7 +26,11 @@ tooltips kept to the fewest sentences that do the job.
   API core (a request for a chain's own hostname sees that chain alone); `views.ts` = identity views, with a worker that reads the chain facts around each
   identity (holder, name, trust base, card, cited transactions) and keeps them in the SQLite file
   (`advisories.ts`); `watch.ts` follows the bound contracts' transfer/upgrade/metadata events to
-  say what to re-read; `pictures.ts` keeps our own small WebP copy of every picture the worker
+  say what to re-read; `tokens.ts` lists every token of the ERC-721
+  collections records are bound to (ids and holders read from the contract, kept current by the watcher's
+  transfers; names and pictures read once a page shows them), so a collection's page can show the
+  unbound tokens with a Bind link (`/collection/<chain>/<addr>?show=all`, `/api/collection/<addr>/tokens`;
+  `/create?chain=&address=&tokenId=&standard=` opens the wizard filled in); `pictures.ts` keeps our own small WebP copy of every picture the worker
   reads (`data/pictures`, served at `/pic/<key>.webp`; the API hands out that path once it exists). No request and no page view reads the chain; `stats.ts` = usage over the event log's fact columns and block timestamps for
   `/api/stats/*` and the `/stats` page (stats.adapterscan.com shows every chain combined, the page
   fanning out to each chain's API). `ratelimit.ts` = the public API's

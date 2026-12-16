@@ -5,6 +5,7 @@ import type { EventLog } from "./eventlog.js";
 import type { Ingester } from "./ingest.js";
 import type { OrderKey, ProjectionStore } from "./projection.js";
 import { ViewCache } from "./views.js";
+import { TokenInventory } from "./tokens.js";
 import { CollectionWatcher } from "./watch.js";
 
 /**
@@ -60,6 +61,9 @@ export interface RuntimeOptions extends ChainInfo {
   watchMs?: number;
   /** The cutover block, for the full-range recount after the first sync. Omit to skip it. */
   verifyFrom?: bigint;
+  /** How often the token lists get a stretch of work (tokens.ts), and how many RPC calls a stretch may make. */
+  tokensMs?: number;
+  tokenCalls?: number;
 }
 
 /** A poll this many intervals overdue makes the chain "stalled". */
@@ -78,7 +82,11 @@ export class ChainRuntime implements ChainInfo {
   readonly advisories: AdvisoryStore;
   readonly views: ViewCache;
   readonly watcher?: CollectionWatcher;
+  /** Every token of the collections records are bound to (tokens.ts), for the collection page's unbound tokens. */
+  readonly tokens: TokenInventory;
   readonly pollMs: number;
+  private readonly tokensMs: number;
+  private readonly tokenCalls: number;
   private readonly watchMs: number;
   private readonly verifyFrom?: bigint;
   private state: ChainStatus["state"] = "syncing";
@@ -117,7 +125,15 @@ export class ChainRuntime implements ChainInfo {
     // network's SQLite file beside the event log so a restart starts warm.
     this.advisories = new AdvisoryStore(o.log?.connection ?? null);
     this.views = new ViewCache(o.store, o.client, { ...(this.enrichmentMode === "events" ? { eventOnly: true, batch: 10, concurrency: 1, gapMs: 1000, backfillPerHour: o.cardBackfillPerHour ?? 0 } : {}), canReadRpc: () => this.enrichmentMode !== "off" && this.canReadRpc("enrichment"), log: (line) => this.say(line) }, this.advisories);
-    if (o.ingester) this.watcher = new CollectionWatcher(o.store, o.client, this.advisories, { log: (line) => this.say(line) });
+    this.tokensMs = o.tokensMs ?? 30_000;
+    // Three calls a round is six a minute: under half of a 12-a-minute enrichment allowance, so cards still get read.
+    this.tokenCalls = o.tokenCalls ?? 3;
+    this.tokens = new TokenInventory(o.store, o.client, o.log?.connection ?? null, { canReadRpc: () => this.enrichmentMode !== "off" && this.canReadRpc("enrichment"), log: (line) => this.say(line) });
+    if (o.ingester) this.watcher = new CollectionWatcher(o.store, o.client, this.advisories, {
+      log: (line) => this.say(line),
+      onTransfer: (address, tokenId, to) => this.tokens.transfer(address, tokenId, to),
+      onGap: () => this.tokens.gap(),
+    });
     if (this.offline) this.state = "paused";
     else if (!o.ingester) this.state = "live"; // a store fed by someone else (tests): nothing to sync
   }
@@ -159,6 +175,8 @@ export class ChainRuntime implements ChainInfo {
         this.views.start();
         this.timers.push(setInterval(() => void this.scan(), this.watchMs));
         void this.scan();
+        this.timers.push(setInterval(() => void this.listTokens(), this.tokensMs));
+        void this.listTokens();
       }
       if (this.timestampBackfill) {
         void this.dateBlocks();
@@ -270,6 +288,16 @@ export class ChainRuntime implements ChainInfo {
       this.error = firstLine(e);
     } finally {
       this.polling = false;
+    }
+  }
+
+  /** A stretch of token listing: a few calls, so a big collection fills in over minutes without crowding the rest. */
+  private async listTokens(): Promise<void> {
+    if (!this.canReadRpc("enrichment")) return;
+    try {
+      await withRpcWorkload("enrichment", "tokens", () => this.tokens.work(this.tokenCalls));
+    } catch (e) {
+      this.say(`Token listing failed, retrying next round: ${firstLine(e)}`);
     }
   }
 

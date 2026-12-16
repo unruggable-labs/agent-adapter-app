@@ -41,6 +41,10 @@ export interface WatchOptions {
   maxAddresses: number;
   /** Holder reads per worker batch, for pricing a re-read of everything against a scan. */
   batch: number;
+  /** Every ERC-721 Transfer seen, in log order, bound token or not: the token lists (tokens.ts) follow holders with it. */
+  onTransfer?: (address: Address, tokenId: bigint, to: Address) => void;
+  /** A stretch of blocks was skipped instead of scanned, so transfers in it were never seen. */
+  onGap?: () => void;
   log: (line: string) => void;
 }
 
@@ -144,6 +148,7 @@ export class CollectionWatcher {
         for (const ubids of tokens.values()) for (const u of ubids) dirty.holders.add(u);
       }
       this.advisories.write({ watchedTo: to });
+      this.opts.onGap?.();
       return dirty;
     }
 
@@ -173,7 +178,10 @@ export class CollectionWatcher {
     try {
       switch (t0) {
         case EVENTS.transfer.hash:
-          if (log.topics.length === 4) token(BigInt(log.topics[3]), dirty.holders);
+          if (log.topics.length === 4) {
+            token(BigInt(log.topics[3]), dirty.holders);
+            this.opts.onTransfer?.(address, BigInt(log.topics[3]), `0x${log.topics[2].slice(26)}` as Address);
+          }
           break;
         case EVENTS.transfer6909.hash:
           if (log.topics.length === 4) token(BigInt(log.topics[3]), dirty.holders);
