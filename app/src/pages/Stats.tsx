@@ -23,6 +23,8 @@ interface Loaded {
   claims: Record<NetworkId, StatsSeries>;
   registrations: Record<NetworkId, StatsSeries>;
   identities: Record<NetworkId, StatsSeries>;
+  /** Attestations, the total first and then one series per type. */
+  attestations: Record<NetworkId, StatsSeries>;
   projects: (ProjectRow & { chain: NetworkId })[];
   failed: NetworkId[];
 }
@@ -38,6 +40,14 @@ interface Pick {
 const MAX_COMPARE = 6;
 /** One hue per compared project, the app's named palette, in an order that stays apart on a chart. */
 const COMPARE_COLORS = ["var(--c-blue)", "var(--c-pink)", "var(--c-orange)", "var(--c-violet)", "var(--c-teal)", "var(--c-amber)"];
+/** The kinds of statement, as the API's series are keyed, in the order the chart draws them. */
+const ATTESTATION_KINDS: { key: string; label: string; color: string }[] = [
+  { key: "STAR", label: "Stars", color: "var(--c-amber)" },
+  { key: "RATING", label: "Ratings", color: "var(--c-blue)" },
+  { key: "REVIEW", label: "Reviews", color: "var(--c-pink)" },
+  { key: "INTERACTION", label: "Transactions", color: "var(--c-emerald)" },
+  { key: "CONFIRM_ACCOUNT", label: "Account confirmations", color: "var(--c-violet)" },
+];
 const pickKey = (p: Pick) => `${p.chain ?? "?"}:${p.address}`;
 
 function readUrl() {
@@ -47,6 +57,7 @@ function readUrl() {
     bucket: (["day", "week", "month"].includes(p.get("bucket") ?? "") ? p.get("bucket") : "auto") as StatsBucket | "auto",
     chains: p.get("chains")?.split(",").filter(Boolean) ?? null,
     cumulative: p.get("cumulative") === "1",
+    hidden: p.get("hide")?.split(",").filter(Boolean) ?? [],
     withTotal: p.get("total") !== "0",
     compare: (p.get("project")?.split(",") ?? [])
       .map((s) => {
@@ -74,6 +85,8 @@ export function StatsPage({ chains: offered, allChains = false }: { chains: Netw
   const [compareSeries, setCompareSeries] = useState<Record<string, StatsSeries["series"][number]>>({});
   // Whether the whole stays on the chart while comparing. Off, the scale fits the compared projects alone.
   const [withTotal, setWithTotal] = useState(initial.withTotal);
+  // Lines taken off the attestations chart, by key, so a busy kind doesn't flatten the quiet ones.
+  const [hidden, setHidden] = useState<string[]>(initial.hidden);
   const [data, setData] = useState<Loaded | null>(null);
   const [firstEvent, setFirstEvent] = useState<number | null>(null);
   const [error, setError] = useState(false);
@@ -81,7 +94,8 @@ export function StatsPage({ chains: offered, allChains = false }: { chains: Netw
   // Keep the view in the URL.
   useEffect(() => {
     const p = new URLSearchParams(location.search);
-    for (const k of ["range", "bucket", "cumulative", "chains", "project", "total"]) p.delete(k);
+    for (const k of ["range", "bucket", "cumulative", "chains", "project", "total", "hide"]) p.delete(k);
+    if (hidden.length) p.set("hide", hidden.join(","));
     if (range !== "30d") p.set("range", range);
     if (bucketChoice !== "auto") p.set("bucket", bucketChoice);
     if (cumulative) p.set("cumulative", "1");
@@ -92,7 +106,7 @@ export function StatsPage({ chains: offered, allChains = false }: { chains: Netw
     if (compare.length && !withTotal) p.set("total", "0");
     const qs = p.toString();
     history.replaceState(null, "", `${location.pathname}${qs ? `?${qs}` : ""}`);
-  }, [range, bucketChoice, cumulative, chains, allChains, compare, withTotal, data]);
+  }, [range, bucketChoice, cumulative, chains, allChains, compare, withTotal, data, hidden]);
 
   // Picks from a link without a chain: the first selected chain that has the project.
   useEffect(() => {
@@ -121,21 +135,22 @@ export function StatsPage({ chains: offered, allChains = false }: { chains: Netw
         chains.map(async (c) => {
           const s = statsApi(statsSourceFor(c));
           try {
-            const [overview, claims, registrations, identities, projects] = await Promise.all([
+            const [overview, claims, registrations, identities, attestations, projects] = await Promise.all([
               s.overview(window),
               s.series("claims", bucket, window),
               s.series("registrations", bucket, window),
               s.series("identities", bucket, window),
+              s.series("attestations", bucket, window, { type: true }),
               s.projects({ ...window }),
             ]);
-            return { c, overview, claims, registrations, identities, projects: projects.items.map((r) => ({ ...r, chain: c })), ok: true as const };
+            return { c, overview, claims, registrations, identities, attestations, projects: projects.items.map((r) => ({ ...r, chain: c })), ok: true as const };
           } catch {
             return { c, ok: false as const };
           }
         }),
       );
       if (cancelled) return;
-      const loaded: Loaded = { overview: {}, claims: {}, registrations: {}, identities: {}, projects: [], failed: [] };
+      const loaded: Loaded = { overview: {}, claims: {}, registrations: {}, identities: {}, attestations: {}, projects: [], failed: [] };
       for (const r of results) {
         if (!r.ok) {
           loaded.failed.push(r.c);
@@ -145,6 +160,7 @@ export function StatsPage({ chains: offered, allChains = false }: { chains: Netw
         loaded.claims[r.c] = r.claims;
         loaded.registrations[r.c] = r.registrations;
         loaded.identities[r.c] = r.identities;
+        loaded.attestations[r.c] = r.attestations;
         loaded.projects.push(...r.projects);
       }
       if (loaded.failed.length === chains.length && chains.length > 0) setError(true);
@@ -209,6 +225,21 @@ export function StatsPage({ chains: offered, allChains = false }: { chains: Netw
     });
     return lines;
   }, [data, cumulative, compare, compareSeries, allChains, withTotal]);
+
+  // Statements by kind, every chain added up, on the total's buckets. A kind nobody used is a flat line at zero.
+  const statements = useMemo<(ChartSeries & { count: number })[]>(() => {
+    if (!data) return [];
+    const all = Object.values(data.attestations);
+    const of = (key: string) => sumSeries(all.map((s) => s.series.find((x) => x.key === key)?.points ?? []));
+    const total = of("total");
+    const run = (pts: { t: string; v: number }[]) => (cumulative ? pts.reduce<{ t: string; v: number }[]>((acc, p) => [...acc, { t: p.t, v: (acc[acc.length - 1]?.v ?? 0) + p.v }], []) : pts);
+    const line = (key: string, label: string, color: string, whole = false) => {
+      const byT = new Map(of(key).map((p) => [p.t, p.v]));
+      const pts = total.map((p) => ({ t: p.t, v: byT.get(p.t) ?? 0 }));
+      return { key, label, color, points: run(pts), count: pts.reduce((a, p) => a + p.v, 0), ...(whole ? { whole: true } : {}) };
+    };
+    return [line("total", "All attestations", "var(--accent)", true), ...ATTESTATION_KINDS.map((k) => line(k.key, k.label, k.color))];
+  }, [data, cumulative]);
 
   const toggleCompare = (pick: Pick) =>
     setCompare((cur) => (cur.some((c) => pickKey(c) === pickKey(pick)) ? cur.filter((c) => pickKey(c) !== pickKey(pick)) : cur.length >= MAX_COMPARE ? cur : [...cur, pick]));
@@ -296,6 +327,26 @@ export function StatsPage({ chains: offered, allChains = false }: { chains: Netw
         )}
       </div>
 
+      <div className="card" style={{ marginBottom: 14 }}>
+        <div className="row spread wrap" style={{ marginBottom: 8 }}>
+          <div className="section-label" style={{ margin: 0 }}>Attestations per {bucket}{cumulative ? ", cumulative" : ""}</div>
+          {data && <span className="t3 small">Counts are for this window. Click a line to hide it.</span>}
+        </div>
+        {data && (
+          <div className="row wrap" style={{ gap: 6, marginBottom: 10 }}>
+            {statements.map((s) => {
+              const on = !hidden.includes(s.key);
+              return (
+                <button key={s.key} className={`btn btn-sm${on ? " is-active" : ""}`} aria-pressed={on} title={on ? "Take this line off the chart" : "Put this line back on the chart"} onClick={() => setHidden(on ? [...hidden, s.key] : hidden.filter((k) => k !== s.key))}>
+                  <span className="chart-swatch" style={{ background: s.color, opacity: on ? 1 : 0.35 }} />{s.label} <b className="num">{s.count.toLocaleString()}</b>
+                </button>
+              );
+            })}
+          </div>
+        )}
+        {data ? <LineChart series={statements.filter((s) => !hidden.includes(s.key))} /> : <div className="chart-empty" style={{ height: 280 }}><Skeleton w="40%" /></div>}
+      </div>
+
       <ProjectsTable rows={data?.projects ?? null} allChains={allChains} window={window} compare={compare} onToggleCompare={toggleCompare} />
 
       {data && (
@@ -373,7 +424,9 @@ function ProjectsTable({ rows, allChains, window, compare, onToggleCompare }: { 
     if (needle) list = list.filter((r) => r.address.includes(needle) || (r.name ?? "").toLowerCase().includes(needle));
     return [...list].sort((a, b) => {
       const x = a[sort], y = b[sort];
-      const cmp = x === null ? 1 : y === null ? -1 : typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y));
+      // A project with no value here (no date yet, no rating) goes last, whichever way the column runs.
+      if (x === null || y === null) return x === y ? 0 : x === null ? 1 : -1;
+      const cmp = typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y));
       return dir === "asc" ? cmp : -cmp;
     });
   }, [rows, standards, registration.join(","), active, q, sort, dir, window.from]);

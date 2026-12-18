@@ -331,7 +331,10 @@ export function projects(db: DatabaseSync, store: ProjectionStore, views: ViewCa
   rows.sort((a, b) => {
     const x = a[sort];
     const y = b[sort];
-    const cmp = x === null || x === undefined ? 1 : y === null || y === undefined ? -1 : typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y));
+    // A project with no value here (its blocks not dated yet, no rating) goes last, whichever way the column runs.
+    const nx = x === null || x === undefined, ny = y === null || y === undefined;
+    if (nx || ny) return nx === ny ? 0 : nx ? 1 : -1;
+    const cmp = typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y));
     return dir === "asc" ? cmp : -cmp;
   });
   return { items: rows.slice(q.offset, q.offset + q.limit), total: rows.length, offset: q.offset, limit: q.limit };

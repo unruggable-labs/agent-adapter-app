@@ -122,6 +122,9 @@ describe("stats", () => {
     expect(projects(log.connection, store, views, { window: win(0, 10), registration: "registered", limit: 10, offset: 0 }).items.map((r) => r.address)).toEqual([OTHER]);
     expect(projects(log.connection, store, views, { window: win(5, 10), active: true, limit: 10, offset: 0 }).items.map((r) => r.address)).toEqual([PUNKS]);
     expect(projects(log.connection, store, views, { window: win(0, 10), sort: "identities", dir: "desc", limit: 1, offset: 0 }).items[0].address).toBe(PUNKS);
+    // OTHER has no rating: it goes last whichever way the column runs, not first as "the highest".
+    for (const dir of ["asc", "desc"] as const)
+      expect(projects(log.connection, store, views, { window: win(0, 10), sort: "ratingAverage", dir, limit: 10, offset: 0 }).items.map((r) => r.address)).toEqual([PUNKS, OTHER]);
     const csv = projectsCsv(all.items);
     expect(csv.split("\n")[0]).toBe("address,name,standards,identities,registered,attestations,attesters,ratingAverage,ratings,stars,firstSeen,lastEvent,trustVerdict,website");
     expect(csv).toContain(`${PUNKS},,ERC721,3,0,2,2,80,1,0,`);
