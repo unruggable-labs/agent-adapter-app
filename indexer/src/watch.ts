@@ -81,6 +81,11 @@ export class CollectionWatcher {
   private indexedSize = -1;
   private list: Address[] = [];
   private capped = false;
+  /** Blocks per eth_getLogs right now: `maxRange`, less while a stretch is too busy to read whole. */
+  private span: bigint;
+  /** What a scan had marked when it failed part-way. Its ranges are behind `watchedTo` and won't be
+   *  read again, so the next scan hands these on. */
+  private pending: Dirty | null = null;
 
   constructor(
     private readonly store: ProjectionStore,
@@ -89,6 +94,7 @@ export class CollectionWatcher {
     opts: Partial<WatchOptions> = {},
   ) {
     this.opts = { chunk: 500, maxRange: 10_000n, maxAddresses: 5_000, batch: 100, log: () => {}, ...opts };
+    this.span = this.opts.maxRange;
   }
 
   /** The contracts followed: every bound address but plain accounts, most records first, up to the cap. */
@@ -124,7 +130,8 @@ export class CollectionWatcher {
    * where it starts: the worker's first read of each record is the starting state.
    */
   async scan(to: bigint): Promise<Dirty> {
-    const dirty: Dirty = { holders: new Set(), cards: new Set(), contracts: new Set() };
+    const dirty: Dirty = this.pending ?? { holders: new Set(), cards: new Set(), contracts: new Set() };
+    this.pending = null;
     const from = this.advisories.watchedTo === null ? null : this.advisories.watchedTo + 1n;
     if (from === null) {
       this.advisories.write({ watchedTo: to });
@@ -152,34 +159,38 @@ export class CollectionWatcher {
       return dirty;
     }
 
-    for (let start = from; start <= to; start += this.opts.maxRange) {
-      const end = start + this.opts.maxRange - 1n > to ? to : start + this.opts.maxRange - 1n;
-      for (let i = 0; i < addresses.length; i += this.opts.chunk) {
-        for (const log of await this.logs(addresses.slice(i, i + this.opts.chunk), start, end)) this.mark(log, dirty);
+    // A range with a big mint in it can answer with more than the client will read (10 MB). Then
+    // the span is halved and the range tried again, down to one block, and it grows back as reads
+    // succeed. Each read that succeeds is kept, and the span is remembered between scans, so a busy
+    // stretch is crossed a few calls at a time inside the request allowance instead of stopping the
+    // scan for good - it did, on Ethereum, from 4 Nov to 18 Dec 2026.
+    let start = from;
+    while (start <= to) {
+      const end = start + this.span - 1n > to ? to : start + this.span - 1n;
+      try {
+        const found: RawLog[] = [];
+        for (let i = 0; i < addresses.length; i += this.opts.chunk) found.push(...(await this.logs(addresses.slice(i, i + this.opts.chunk), start, end)));
+        for (const log of found) this.mark(log, dirty);
+      } catch (e) {
+        if (end === start || !tooBig(e)) {
+          this.pending = dirty;
+          throw e;
+        }
+        this.span = (end - start + 1n) / 2n || 1n;
+        continue;
       }
-      // Each range is kept as it completes, so a failed scan resumes where it stopped.
       this.advisories.write({ watchedTo: end });
+      start = end + 1n;
+      if (this.span < this.opts.maxRange) this.span = this.span * 2n > this.opts.maxRange ? this.opts.maxRange : this.span * 2n;
     }
     return dirty;
   }
 
-  /**
-   * The watched events of these contracts over a block range. A range with a big mint in it can
-   * answer with more than the client will read (10 MB): then it is read as two halves, down to a
-   * single block, so one busy stretch can't stop the scan for good - it did, on Ethereum, from
-   * 4 Nov to 18 Dec 2026. A single block that is still too big is an error like any other.
-   */
-  private async logs(addresses: Address[], start: bigint, end: bigint): Promise<RawLog[]> {
-    try {
-      return (await this.client.request({
-        method: "eth_getLogs",
-        params: [{ address: addresses, fromBlock: `0x${start.toString(16)}`, toBlock: `0x${end.toString(16)}`, topics: [WATCHED_TOPICS] }],
-      } as never)) as RawLog[];
-    } catch (e) {
-      if (start >= end || !tooBig(e)) throw e;
-      const mid = start + (end - start) / 2n;
-      return [...(await this.logs(addresses, start, mid)), ...(await this.logs(addresses, mid + 1n, end))];
-    }
+  private logs(addresses: Address[], start: bigint, end: bigint): Promise<RawLog[]> {
+    return this.client.request({
+      method: "eth_getLogs",
+      params: [{ address: addresses, fromBlock: `0x${start.toString(16)}`, toBlock: `0x${end.toString(16)}`, topics: [WATCHED_TOPICS] }],
+    } as never) as Promise<RawLog[]>;
   }
 
   /** What one log means for the records bound to its contract. */
