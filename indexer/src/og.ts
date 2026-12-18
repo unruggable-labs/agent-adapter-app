@@ -88,6 +88,17 @@ export interface IdentityCard {
   stars: number;
 }
 
+export interface CollectionCard {
+  name: string;
+  address: string;
+  standardName: string;
+  /** The collection's own picture, or one of its tokens' where it has none. */
+  image: string | null;
+  identities: number;
+  /** How many tokens it has, where the list is kept. */
+  tokens: number | null;
+}
+
 export interface AddressCard {
   address: string;
   isAgent: boolean;
@@ -189,6 +200,30 @@ export async function identityCard(host: string, chain: Chain, c: IdentityCard):
       stat(String(c.reviews), c.reviews === 1 ? "review" : "reviews"),
       stat(String(c.transactions), c.transactions === 1 ? "transaction" : "transactions"),
       stat(String(c.stars), c.stars === 1 ? "star" : "stars"),
+    ]),
+  ]);
+  return png(frame(host, chain, body));
+}
+
+export async function collectionCard(host: string, chain: Chain, c: CollectionCard): Promise<Buffer> {
+  const img = await imageData(c.image);
+  const picture = img
+    ? el("img", { width: 160, height: 160, borderRadius: 36, objectFit: "cover" }, undefined, { src: img })
+    : el("div", { width: 160, height: 160, borderRadius: 36, backgroundImage: gradientFor(c.address) });
+  const name = c.name.length > 26 ? `${c.name.slice(0, 25)}…` : c.name;
+  const n = (v: number) => v.toLocaleString("en");
+  const body = col({ flex: 1 }, [
+    row({ gap: 32 }, [
+      picture,
+      col({ gap: 14 }, [
+        text(name, { fontSize: 64, fontWeight: 700, letterSpacing: -2, lineHeight: 1.05 }),
+        row({ gap: 12 }, [pill("Collection", C.accent, C.accentBg), pill(c.standardName, C.t2, C.card)]),
+        text(`${c.address.slice(0, 22)}…${c.address.slice(-8)}`, { ...mono, fontSize: 24, color: C.t3 }),
+      ]),
+    ]),
+    row({ gap: 72, marginTop: 52 }, [
+      ...(c.tokens !== null ? [stat(n(c.tokens), c.tokens === 1 ? "token" : "tokens")] : []),
+      stat(n(c.identities), c.identities === 1 ? "agent" : "agents"),
     ]),
   ]);
   return png(frame(host, chain, body));

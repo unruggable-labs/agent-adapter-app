@@ -3,13 +3,13 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isAddress, type Address, type Hex } from "viem";
-import { addressCard, defaultCard, identityCard, imageData, previewVersion, statsCard } from "./og.js";
+import { addressCard, collectionCard, defaultCard, identityCard, imageData, previewVersion, statsCard } from "./og.js";
 import { withMeta } from "./meta.js";
 import { llmsTxt, plainBody, withBody } from "./plain.js";
 import { fetchContent } from "./gateway.js";
 import { readPicture } from "./pictures.js";
 import { limitClassOf, limitHeaders, RateLimiter } from "./ratelimit.js";
-import { attestationView, collectionView, findIdentity, listCollections } from "./queries.js";
+import { attestationView, collectionView, findIdentity, listCollections, type CollectionRow } from "./queries.js";
 import type { ChainRuntime } from "./runtime.js";
 import { overview as statsOverview, series as statsSeries } from "./stats.js";
 import { handleApi } from "./service.js";
@@ -68,6 +68,15 @@ export function startServer(chains: ChainRuntime[], port: number) {
     return own.length ? own : chains;
   };
   const cardOf = (c: ChainRuntime) => ({ id: Number(c.chainId), label: c.label });
+  /** What a collection's social card shows: its own picture, or its newest token's where it has none. */
+  const collectionCardOf = (r: CollectionRow) => ({
+    name: r.name,
+    address: r.address,
+    standardName: r.standardName,
+    image: r.image ?? r.previews[0] ?? null,
+    identities: r.identities,
+    tokens: r.listing && (r.listing.state === "listed" || r.listing.state === "listing") && r.listing.tokens > 0 ? r.listing.tokens : null,
+  });
   const limiter = new RateLimiter();
   // Our own calls to another of our sites go with the key, so the box isn't limited by itself.
   const ownKey: Record<string, string> = process.env.ADAPTER_API_KEY ? { "x-adapterscan-key": process.env.ADAPTER_API_KEY } : {};
@@ -162,6 +171,14 @@ export function startServer(chains: ChainRuntime[], port: number) {
             stars: v.reputation.stars,
           }),
         );
+        return send(200, "image/png", png, pngHeaders);
+      }
+      if ((m = /^\/og\/collection\/([a-z0-9-]+)\/(0x[0-9a-fA-F]{40})\.png$/.exec(url.pathname))) {
+        const c = scope.find((x) => x.slug === m![1]);
+        const row = c ? collectionView([c], m[2])[0] : undefined;
+        if (!c || !row) return send(404, "text/plain", "no such collection");
+        const card = collectionCardOf(row);
+        const png = await cached(`collection:${c.slug}:${row.address}:${previewVersion(host, cardOf(c), card)}`, () => collectionCard(host, cardOf(c), card));
         return send(200, "image/png", png, pngHeaders);
       }
       if ((m = /^\/og\/address\/(0x[0-9a-fA-F]{40})\.png$/.exec(url.pathname))) {
@@ -328,7 +345,7 @@ export function startServer(chains: ChainRuntime[], port: number) {
             title: `${row.name} · Collection on ${c.label} · Adapterscan`,
             description: `${row.name} on ${c.label}: ${row.identities.toLocaleString("en")} agent ${row.identities === 1 ? "profile" : "profiles"} bound to its tokens. ${row.description ? row.description.slice(0, 140) : TAGLINE}`,
             url: pageUrl,
-            image: `${origin}/og/default.png`,
+            image: `${origin}/og/collection/${c.slug}/${row.address}.png?v=${previewVersion(host, cardOf(c), collectionCardOf(row)).slice(0, 16)}`,
           }));
         }
       }
