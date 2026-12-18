@@ -1,4 +1,4 @@
-import type { Address, Hex, PublicClient } from "viem";
+import { BaseError, ResponseBodyTooLargeError, type Address, type Hex, type PublicClient } from "viem";
 import type { AdvisoryStore } from "./advisories.js";
 import type { ProjectionStore } from "./projection.js";
 import { Standard } from "./ubid.js";
@@ -155,16 +155,31 @@ export class CollectionWatcher {
     for (let start = from; start <= to; start += this.opts.maxRange) {
       const end = start + this.opts.maxRange - 1n > to ? to : start + this.opts.maxRange - 1n;
       for (let i = 0; i < addresses.length; i += this.opts.chunk) {
-        const logs = (await this.client.request({
-          method: "eth_getLogs",
-          params: [{ address: addresses.slice(i, i + this.opts.chunk), fromBlock: `0x${start.toString(16)}`, toBlock: `0x${end.toString(16)}`, topics: [WATCHED_TOPICS] }],
-        } as never)) as RawLog[];
-        for (const log of logs) this.mark(log, dirty);
+        for (const log of await this.logs(addresses.slice(i, i + this.opts.chunk), start, end)) this.mark(log, dirty);
       }
       // Each range is kept as it completes, so a failed scan resumes where it stopped.
       this.advisories.write({ watchedTo: end });
     }
     return dirty;
+  }
+
+  /**
+   * The watched events of these contracts over a block range. A range with a big mint in it can
+   * answer with more than the client will read (10 MB): then it is read as two halves, down to a
+   * single block, so one busy stretch can't stop the scan for good - it did, on Ethereum, from
+   * 4 Nov to 18 Dec 2026. A single block that is still too big is an error like any other.
+   */
+  private async logs(addresses: Address[], start: bigint, end: bigint): Promise<RawLog[]> {
+    try {
+      return (await this.client.request({
+        method: "eth_getLogs",
+        params: [{ address: addresses, fromBlock: `0x${start.toString(16)}`, toBlock: `0x${end.toString(16)}`, topics: [WATCHED_TOPICS] }],
+      } as never)) as RawLog[];
+    } catch (e) {
+      if (start >= end || !tooBig(e)) throw e;
+      const mid = start + (end - start) / 2n;
+      return [...(await this.logs(addresses, start, mid)), ...(await this.logs(addresses, mid + 1n, end))];
+    }
   }
 
   /** What one log means for the records bound to its contract. */
@@ -223,4 +238,9 @@ export class CollectionWatcher {
       // A malformed log from a contract we don't control: nothing to mark.
     }
   }
+}
+
+/** The answer was more than the client reads, or more than the RPC will send for one query. */
+function tooBig(e: unknown): boolean {
+  return e instanceof BaseError && e.walk((x) => x instanceof ResponseBodyTooLargeError || /response (body )?(size )?(exceeded|too large)|query returned more than|too many results/i.test((x as Error).message ?? "")) !== null;
 }

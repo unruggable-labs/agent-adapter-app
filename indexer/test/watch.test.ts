@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Address, Hex, PublicClient } from "viem";
+import { ResponseBodyTooLargeError, type Address, type Hex, type PublicClient } from "viem";
 import { AdvisoryStore } from "../src/advisories.js";
 import { ProjectionStore, type LogEvent } from "../src/projection.js";
 import { computeUbid, Standard } from "../src/ubid.js";
@@ -132,5 +132,23 @@ describe("collection watcher", () => {
     expect(d.holders.size).toBe(4); // every record on a watched contract
     expect(d.contracts.size).toBe(3);
     expect(advisories.watchedTo).toBe(10_000n);
+  });
+  it("reads a range in halves when its answer is too big to read, instead of failing on it forever", async () => {
+    const { watcher, calls, advisories } = setup([
+      { address: PUNKS, topics: [TRANSFER, pad(ALICE), pad(KITTIES), pad(7n)], block: 105n },
+      { address: PUNKS, topics: [TRANSFER, pad(ALICE), pad(KITTIES), pad(8n)], block: 180n },
+    ]);
+    await watcher.scan(100n);
+    // A node whose answer for more than 30 blocks is over the client's limit.
+    const inner = (watcher as unknown as { client: PublicClient }).client;
+    const real = inner.request.bind(inner) as (a: never) => Promise<unknown>;
+    (inner as { request: unknown }).request = async (a: { params: [{ fromBlock: Hex; toBlock: Hex }] }) => {
+      if (BigInt(a.params[0].toBlock) - BigInt(a.params[0].fromBlock) >= 30n) throw new ResponseBodyTooLargeError({ maxSize: 10, size: 11 });
+      return real(a as never);
+    };
+    const dirty = await watcher.scan(200n);
+    expect([...dirty.holders].sort()).toEqual([ubid(PUNKS, 7n), ubid(PUNKS, 8n)].sort());
+    expect(advisories.watchedTo).toBe(200n);
+    expect(calls.map((c) => [c.from, c.to])).toEqual([[101n, 125n], [126n, 150n], [151n, 175n], [176n, 200n]]);
   });
 });
