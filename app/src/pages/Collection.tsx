@@ -7,7 +7,8 @@ import { useApp, useLive } from "../lib/app-state";
 import { explorerAddressUrl, explorerName, STANDARD_NAMES } from "../lib/chain";
 import { setSearchParams, usePageParam, useSearchParams } from "../lib/url";
 
-const PAGE_SIZE = 48;
+/** Fills the last row at every width the tile grid has: 2 to 6 across (.tile-grid in design.css). */
+const PAGE_SIZE = 60;
 const loadingTiles = Array.from({ length: 12 }, (_, i) => <div key={i} className="tile is-loading" />);
 /** Token bindings only: a collection's agents are its tokens, not its owner or admins. */
 const TOKEN_STANDARDS = STANDARD_NAMES.filter((n) => !["ACCOUNT", "CONTRACT_OWNABLE", "CONTRACT_ADMIN"].includes(n));

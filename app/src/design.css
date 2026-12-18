@@ -926,7 +926,9 @@ input, textarea, select { font: inherit; color: inherit; }
 
 /* ------------------------------------------------------------------ collections
    Pictures first: a collection, and its tokens, as a grid of square tiles. */
-.tile-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); gap: 12px; }
+/* As many 168px tiles as fit, six at most: a page holds 60 (PAGE_SIZE in Collection.tsx and
+   Collections.tsx), which fills its last row at 2, 3, 4, 5 and 6 across. Change the two together. */
+.tile-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(max(168px, calc((100% - 60px) / 6)), 1fr)); gap: 12px; }
 /* The home strip: one row of the biggest, never a second. */
 .tile-strip { grid-template-columns: repeat(6, minmax(0, 1fr)); }
 @media (max-width: 1100px) { .tile-strip { grid-template-columns: repeat(4, minmax(0, 1fr)); } .tile-strip > :nth-child(n + 5) { display: none; } }

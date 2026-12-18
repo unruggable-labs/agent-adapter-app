@@ -7,7 +7,8 @@ import { useLive } from "../lib/app-state";
 import { IS_HUB } from "../lib/chain";
 import { setSearchParams, usePageParam, useSearchParams } from "../lib/url";
 
-const PAGE_SIZE = 24;
+/** Fills the last row at every width the tile grid has: 2 to 6 across (.tile-grid in design.css). */
+const PAGE_SIZE = 60;
 
 /**
  * The collections agents are bound to, as pictures: the most agents first, or the newest. A
