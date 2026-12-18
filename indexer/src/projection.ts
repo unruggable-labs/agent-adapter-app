@@ -148,6 +148,9 @@ export class ProjectionStore {
   /** Latest wallet-UBID designation per account (null after a clear). */
   walletUbid = new Map<Address, WalletDesignation | null>();
   attestations = new Map<Hex, AttestationRecord>();
+  /** The same records by the UBID they are about, in log order, so reading one identity's
+   *  reputation looks at its own statements and not the whole registry's. Written with `attestations`. */
+  private readonly attestationsByUbid = new Map<Hex, AttestationRecord[]>();
   /** Revocations that matched no statement or the wrong revoker: recorded, inert (spec §5 rules 3-4). */
   inertRevocations: { attestationId: Hex; revoker: Address; order: OrderKey }[] = [];
   dropped: DroppedEvent[] = [];
@@ -174,6 +177,7 @@ export class ProjectionStore {
     this.agents.clear();
     this.walletUbid.clear();
     this.attestations.clear();
+    this.attestationsByUbid.clear();
     this.inertRevocations.length = 0;
     this.dropped.length = 0;
     this.history.clear();
@@ -434,7 +438,7 @@ export class ProjectionStore {
       this.record(ubid, ev, order, attester, `${describeAttestation(attestationType, data)} ${was} (same statement, same id).`);
       return;
     }
-    this.attestations.set(attestationId, {
+    const made: AttestationRecord = {
       attestationId,
       attester,
       attestationType,
@@ -446,7 +450,11 @@ export class ProjectionStore {
       contractBlockNumber: ev.contractBlockNumber ?? order.blockNumber,
       revoked: false,
       revocation: null,
-    });
+    };
+    this.attestations.set(attestationId, made);
+    const about = this.attestationsByUbid.get(ubid);
+    if (about) about.push(made);
+    else this.attestationsByUbid.set(ubid, [made]);
     this.record(ubid, ev, order, attester, `${describeAttestation(attestationType, data)}${variant !== ZERO32 ? ` referencing ${variant}` : ""}.`);
   }
 
@@ -471,7 +479,7 @@ export class ProjectionStore {
   /** State-class projection: latest live statement per (attester, ubid, type). Spec §6. */
   liveStateValue(ubid: Hex, attester: Address, type: AttestationType): AttestationRecord | null {
     let best: AttestationRecord | null = null;
-    for (const a of this.attestations.values()) {
+    for (const a of this.attestationsByUbid.get(ubid) ?? []) {
       if (a.revoked || a.ubid !== ubid || a.attester !== attester || a.attestationType !== type) continue;
       if (!best || later(a.order, best.order)) best = a;
     }
@@ -498,8 +506,8 @@ export class ProjectionStore {
 
   private attestersOf(ubid: Hex, type: AttestationType): Set<Address> {
     const out = new Set<Address>();
-    for (const a of this.attestations.values()) {
-      if (a.ubid === ubid && a.attestationType === type) out.add(a.attester);
+    for (const a of this.attestationsByUbid.get(ubid) ?? []) {
+      if (a.attestationType === type) out.add(a.attester);
     }
     return out;
   }
@@ -542,14 +550,15 @@ export class ProjectionStore {
 
     // Stream classes accumulate all live statements, each individually valid or not at read.
     // REVIEW is a comment: text with no score, written by the explorer's "Comment without a score".
-    const legacyReviews: ReviewView[] = [...this.attestations.values()]
+    const about = this.attestationsByUbid.get(ubid) ?? [];
+    const legacyReviews: ReviewView[] = about
       .filter((a) => !a.revoked && a.ubid === ubid && a.attestationType === AttestationType.REVIEW && a.data !== "0x")
       .map((a) => ({ attester: a.attester, text: hexToUtf8(a.data), score: null, order: a.order, attestationId: a.attestationId, reference: a.variant, source: "review" as const }));
     const reviews = [...ratingReviews, ...legacyReviews].sort((a, b) =>
       a.order.blockNumber === b.order.blockNumber ? a.order.logIndex - b.order.logIndex : a.order.blockNumber < b.order.blockNumber ? -1 : 1,
     );
 
-    const interactions = [...this.attestations.values()]
+    const interactions = about
       .filter((a) => !a.revoked && a.ubid === ubid && a.attestationType === AttestationType.INTERACTION)
       .map((a) => decodeInteraction(a))
       .filter((x): x is NonNullable<typeof x> => x !== null);
