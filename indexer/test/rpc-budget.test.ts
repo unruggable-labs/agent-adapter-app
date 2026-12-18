@@ -8,14 +8,15 @@ import { RpcBudget, withRpcWorkload, withRpcPurpose } from "../src/rpc-budget.js
 const request = (method = "eth_call") => ({ body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params: [] }) });
 
 describe("outbound RPC budget", () => {
-  it("keeps the reviewed production policy bounded: events-mode enrichment inside the global allowance, no maintenance", () => {
+  it("keeps the reviewed production policy bounded: events-mode enrichment inside the global allowance, maintenance for the timestamp backfill alone", () => {
     const text = readFileSync(new URL("../../deploy/rpc-ingestion.env", import.meta.url), "utf8");
     const policy = Object.fromEntries(text.split("\n").filter((line) => line && !line.startsWith("#")).map((line) => line.split("=")));
     expect(policy).toMatchObject({
       RPC_DAILY_REQUEST_LIMIT: "40000", RPC_MINUTE_REQUEST_LIMIT: "60",
       RPC_ENRICHMENT_DAILY_LIMIT: "8000", RPC_ENRICHMENT_MINUTE_LIMIT: "30",
-      RPC_MAINTENANCE_DAILY_LIMIT: "0", RPC_MAINTENANCE_MINUTE_LIMIT: "0",
-      ENRICHMENT_MODE: "events", BACKFILL_TIMESTAMPS: "0", VERIFY_BACKFILL: "0",
+      // The timestamp backfill for Base's undated blocks (18 Dec 2026); all three go back to 0 after. Never the recount.
+      RPC_MAINTENANCE_DAILY_LIMIT: "2500", RPC_MAINTENANCE_MINUTE_LIMIT: "12",
+      ENRICHMENT_MODE: "events", BACKFILL_TIMESTAMPS: "1", VERIFY_BACKFILL: "0",
     });
     // Ingestion keeps what the allocations leave: three chains polling every minute need about 9 a minute.
     expect(60 - Number(policy.RPC_ENRICHMENT_MINUTE_LIMIT) - Number(policy.RPC_MAINTENANCE_MINUTE_LIMIT)).toBeGreaterThanOrEqual(12);

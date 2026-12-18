@@ -140,8 +140,8 @@ full-chain rereads. Ownership refreshes are scheduled independently from card re
 60 requests/minute shared across all three chains, and a minimum 60-second ingestion interval.
 Enrichment runs in `events` mode on 8,000 requests/day and 30 a minute (the watcher's scans and
 the reads for new or changed records - a batch of ten new records is about 22 calls); ingestion
-keeps the rest. It does not enable timestamp
-backfills or full-history recounts. The hub drop-in loads this file after `/etc/adapter.env`,
+keeps the rest. It does not enable full-history recounts; the timestamp backfill is on for
+the Base blocks stored before timestamps were kept (see the file) and goes back to zero after. The hub drop-in loads this file after `/etc/adapter.env`,
 so its values override any set there - edit the policy, not adapter.env.
 Install it as an additional `EnvironmentFile` in a hub-specific systemd drop-in only after
 explicitly authorizing live RPC reads. It supplements the private endpoint configuration;
