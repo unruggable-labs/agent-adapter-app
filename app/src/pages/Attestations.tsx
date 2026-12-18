@@ -86,7 +86,7 @@ export function AttestationsPage() {
                   <td className="mono t2" style={{ maxWidth: 220, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                     {payloadPreview(a)}
                   </td>
-                  <td className="td-right num"><div><EventDate timestamp={a.order.timestamp} /></div><span className="t3 small">Block {a.order.blockNumber}</span></td>
+                  <td className="td-right num"><div><EventDate timestamp={a.order.timestamp} recent /></div><span className="t3 small">Block {a.order.blockNumber}</span></td>
                   <td>{a.revoked ? <Badge tone="danger">revoked</Badge> : <Badge tone="ok">live</Badge>}</td>
                   <td className="td-right">
                     {a.attester === signer?.address && !a.revoked && (

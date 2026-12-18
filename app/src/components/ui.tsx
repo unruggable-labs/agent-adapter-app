@@ -90,10 +90,18 @@ export function Badge({ tone = "", tip, children }: { tone?: string; tip?: strin
 }
 
 /** Dates are block times, displayed consistently in UTC; never guess a missing date. */
-export function EventDate({ timestamp }: { timestamp?: number | null }) {
+/** A block's time, in UTC. `recent` says "14 minutes ago" for the first day, with the date on hover. */
+export function EventDate({ timestamp, recent = false }: { timestamp?: number | null; recent?: boolean }) {
   if (timestamp == null) return <span className="t3 small" title="The indexer is still fetching this block's timestamp">Date pending</span>;
   const date = new Date(timestamp * 1000);
-  return <time className="small" dateTime={date.toISOString()} title="Block time (UTC)">{date.toLocaleString("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", timeZone: "UTC" })} UTC</time>;
+  const full = `${date.toLocaleString("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", timeZone: "UTC" })} UTC`;
+  const age = Math.floor(Date.now() / 1000) - timestamp;
+  if (recent && age < 86400) {
+    const m = Math.floor(age / 60), h = Math.floor(age / 3600);
+    const text = age < 60 ? "Just now" : h < 1 ? `${m} ${m === 1 ? "minute" : "minutes"} ago` : `${h} ${h === 1 ? "hour" : "hours"} ago`;
+    return <time className="small" dateTime={date.toISOString()} title={full}>{text}</time>;
+  }
+  return <time className="small" dateTime={date.toISOString()} title="Block time (UTC)">{full}</time>;
 }
 
 export function Addr({ value, n = 10 }: { value: string; n?: number }) {

@@ -114,7 +114,7 @@ export function IdentitiesPage() {
                 <td><StatusBadge id={id} /></td>
                 <td className="td-center num">{id.reputation.ratingAverage === null ? <span className="t3">—</span> : id.reputation.ratingAverage.toFixed(0)}</td>
                 <td className="td-center num">{id.reputation.stars || <span className="t3">0</span>}</td>
-                <td><EventDate timestamp={id.created?.timestamp} /></td>
+                <td><EventDate timestamp={id.created?.timestamp} recent /></td>
               </tr>
             ))}
             {!data && status === "loading" && <SkeletonRows widths={IS_HUB ? [0, 40, 50, 60, 60, 30, 30, 90] : [0, 50, 60, 60, 30, 30, 90]} />}
