@@ -43,6 +43,10 @@ export interface WatchOptions {
   batch: number;
   /** Every ERC-721 Transfer seen, in log order, bound token or not: the token lists (tokens.ts) follow holders with it. */
   onTransfer?: (address: Address, tokenId: bigint, to: Address) => void;
+  /** A contract whose every transfer someone needs (its token list is kept), so it is never narrowed to its bound tokens. */
+  wantsAll?: (address: Address) => boolean;
+  /** Transfers of tokens no record is bound to, in one answer, past which a contract is busy. */
+  busyAt: number;
   /** A stretch of blocks was skipped instead of scanned, so transfers in it were never seen. */
   onGap?: () => void;
   log: (line: string) => void;
@@ -65,6 +69,9 @@ const EVENTS = {
   contractUriUpdated: topic("ContractURIUpdated()", "0xa5d4097edda6d87cb9329af83fb3712ef77eeb13738ffe43cc35a4ce305ad962"),
 };
 export const WATCHED_TOPICS: Hex[] = Object.values(EVENTS).map((e) => e.hash);
+const OTHER_TOPICS = WATCHED_TOPICS.filter((t) => t !== EVENTS.transfer.hash);
+/** Token ids per eth_getLogs when a busy contract's transfers are asked for by id. */
+const IDS_PER_CALL = 500;
 
 interface RawLog {
   address: Address;
@@ -86,6 +93,12 @@ export class CollectionWatcher {
   /** What a scan had marked when it failed part-way. Its ranges are behind `watchedTo` and won't be
    *  read again, so the next scan hands these on. */
   private pending: Dirty | null = null;
+  /**
+   * Contracts with a few bound tokens and a flood of transfers of everything else - the .eth
+   * registrar sent 4,480 in 20 blocks, 3 MB, for a handful of bound names. Their transfers are
+   * asked for by bound token id, so the node sends only those. Found again after a restart.
+   */
+  private busy = new Set<Address>();
 
   constructor(
     private readonly store: ProjectionStore,
@@ -93,7 +106,7 @@ export class CollectionWatcher {
     private readonly advisories: AdvisoryStore,
     opts: Partial<WatchOptions> = {},
   ) {
-    this.opts = { chunk: 500, maxRange: 10_000n, maxAddresses: 5_000, batch: 100, log: () => {}, ...opts };
+    this.opts = { chunk: 500, maxRange: 10_000n, maxAddresses: 5_000, batch: 100, busyAt: 1_000, log: () => {}, ...opts };
     this.span = this.opts.maxRange;
   }
 
@@ -168,8 +181,16 @@ export class CollectionWatcher {
     while (start <= to) {
       const end = start + this.span - 1n > to ? to : start + this.span - 1n;
       try {
+        const quiet = addresses.filter((a) => !this.busy.has(a));
+        const narrowed = addresses.filter((a) => this.busy.has(a));
         const found: RawLog[] = [];
-        for (let i = 0; i < addresses.length; i += this.opts.chunk) found.push(...(await this.logs(addresses.slice(i, i + this.opts.chunk), start, end)));
+        for (let i = 0; i < quiet.length; i += this.opts.chunk) found.push(...(await this.logs(quiet.slice(i, i + this.opts.chunk), start, end, [WATCHED_TOPICS])));
+        if (narrowed.length) {
+          found.push(...(await this.logs(narrowed, start, end, [OTHER_TOPICS])));
+          const ids = [...new Set(narrowed.flatMap((a) => [...this.index.get(a)!.keys()]))].map((id) => `0x${id.toString(16).padStart(64, "0")}` as Hex);
+          for (let i = 0; i < ids.length; i += IDS_PER_CALL) found.push(...(await this.logs(narrowed, start, end, [[EVENTS.transfer.hash], null, null, ids.slice(i, i + IDS_PER_CALL)])));
+        }
+        this.noteBusy(found);
         for (const log of found) this.mark(log, dirty);
       } catch (e) {
         if (end === start || !tooBig(e)) {
@@ -186,11 +207,29 @@ export class CollectionWatcher {
     return dirty;
   }
 
-  private logs(addresses: Address[], start: bigint, end: bigint): Promise<RawLog[]> {
+  private logs(addresses: Address[], start: bigint, end: bigint, topics: (Hex[] | null)[]): Promise<RawLog[]> {
     return this.client.request({
       method: "eth_getLogs",
-      params: [{ address: addresses, fromBlock: `0x${start.toString(16)}`, toBlock: `0x${end.toString(16)}`, topics: [WATCHED_TOPICS] }],
+      params: [{ address: addresses, fromBlock: `0x${start.toString(16)}`, toBlock: `0x${end.toString(16)}`, topics }],
     } as never) as Promise<RawLog[]>;
+  }
+
+  /** A contract that sent a flood of transfers no record cares about is narrowed from the next read on. */
+  private noteBusy(found: RawLog[]) {
+    const idle = new Map<Address, number>();
+    for (const log of found) {
+      if (log.topics[0] !== EVENTS.transfer.hash) continue;
+      const address = log.address.toLowerCase() as Address;
+      const tokens = this.index.get(address);
+      if (!tokens || (log.topics.length === 4 && tokens.has(BigInt(log.topics[3])))) continue;
+      idle.set(address, (idle.get(address) ?? 0) + 1);
+    }
+    for (const [address, n] of idle) {
+      if (n <= this.opts.busyAt || this.busy.has(address) || this.opts.wantsAll?.(address)) continue;
+      if (this.index.get(address)!.size > 2 * IDS_PER_CALL) continue; // too many bound tokens to ask for by id
+      this.busy.add(address);
+      this.opts.log(`Watch: ${address} sent ${n} transfers of tokens no record is bound to; following its bound tokens only`);
+    }
   }
 
   /** What one log means for the records bound to its contract. */

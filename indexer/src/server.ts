@@ -82,7 +82,19 @@ export function startServer(chains: ChainRuntime[], port: number) {
   const ownKey: Record<string, string> = process.env.ADAPTER_API_KEY ? { "x-adapterscan-key": process.env.ADAPTER_API_KEY } : {};
 
   const server = createServer(async (req, res) => {
-    const url = new URL(req.url ?? "/", "http://localhost");
+    // A request line that isn't a path ("//") makes URL throw; unanswered, that ends the process.
+    const url = (() => {
+      try {
+        return new URL(req.url ?? "/", "http://localhost");
+      } catch {
+        return null;
+      }
+    })();
+    if (!url) {
+      res.writeHead(400, { "content-type": "text/plain; charset=utf-8" });
+      res.end("Bad request");
+      return;
+    }
     const host = (req.headers["x-forwarded-host"] as string | undefined) ?? req.headers.host ?? "localhost";
     const proto = (req.headers["x-forwarded-proto"] as string | undefined) ?? (host.startsWith("localhost") || host.startsWith("127.") ? "http" : "https");
     const origin = `${proto}://${host}`;

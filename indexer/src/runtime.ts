@@ -133,6 +133,7 @@ export class ChainRuntime implements ChainInfo {
       log: (line) => this.say(line),
       onTransfer: (address, tokenId, to) => this.tokens.transfer(address, tokenId, to),
       onGap: () => this.tokens.gap(),
+      wantsAll: (address) => { const state = this.tokens.listing(address)?.state; return state === "listed" || state === "listing"; },
     });
     if (this.offline) this.state = "paused";
     else if (!o.ingester) this.state = "live"; // a store fed by someone else (tests): nothing to sync

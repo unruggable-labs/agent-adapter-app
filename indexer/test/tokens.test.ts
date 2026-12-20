@@ -36,7 +36,7 @@ function fakeChain(contracts: Record<string, Contract>) {
         // A revert, as the inventory tells one from an RPC failure, is checked with viem's error
         // classes; the fake answers a zero owner instead, which reads the same: no token.
         if (call.functionName === "supportsInterface") return ok(!!c.enumerable);
-        if (call.functionName === "totalSupply") return c.supply === null ? ok(undefined) : ok(c.supply ?? BigInt(c.owners.size));
+        if (call.functionName === "totalSupply") return c.supply === null ? ok(null) : ok(c.supply ?? BigInt(c.owners.size));
         if (call.functionName === "tokenByIndex") return ok([...c.owners.keys()][Number(call.args![0])]);
         if (call.functionName === "ownerOf") return ok(c.owners.get(call.args![0] as bigint) ?? ZERO);
         return ok("");
@@ -157,5 +157,22 @@ describe("token inventory", () => {
     expect(listCollectionTokens(c, PUNKS, new URLSearchParams({ bound: "yes" })).items.map((t) => t.tokenId)).toEqual(["2"]);
     // By stars: the token with a record leads, even with none yet; the unbound follow in id order.
     expect(listCollectionTokens(c, PUNKS, new URLSearchParams({ sort: "stars" })).items.map((t) => t.tokenId)).toEqual(["2", "1", "3"]);
+  });
+  it("stops listing a contract whose transfers show more tokens than the limit, and drops such a list found on disk", async () => {
+    // No supply, so it is listed by trying ids - then the watcher's transfers keep adding tokens.
+    const { inv, store, client } = setup({ owners: owners([[0n, ALICE], [1n, ALICE], [2n, BOB]]), supply: null }, { maxTokens: 5 });
+    for (let i = 0; i < 20 && inv.listing(PUNKS)?.state !== "listed"; i++) await inv.work(10);
+    expect(inv.listing(PUNKS)).toEqual({ state: "listed", tokens: 3 });
+    for (let id = 100n; id < 110n; id++) inv.transfer(PUNKS, id, BOB);
+    expect(inv.listing(PUNKS)).toEqual({ state: "toobig", tokens: 0 });
+
+    const { DatabaseSync } = await import("node:sqlite");
+    const db = new DatabaseSync(":memory:");
+    new TokenInventory(store, client, db, { maxTokens: 5 });
+    db.prepare("INSERT INTO token_listings (address, state, method, supply, listed_at, checked_at) VALUES (?, 'listed', 'sequential', NULL, 1, 1)").run(PUNKS);
+    for (let id = 0; id < 9; id++) db.prepare("INSERT INTO collection_tokens (address, token_id, holder) VALUES (?, ?, ?)").run(PUNKS, String(id), ALICE);
+    const again = new TokenInventory(store, client, db, { maxTokens: 5 });
+    expect(again.listing(PUNKS)).toEqual({ state: "toobig", tokens: 0 });
+    expect((db.prepare("SELECT COUNT(*) AS n FROM collection_tokens").get() as { n: number }).n).toBe(0);
   });
 });

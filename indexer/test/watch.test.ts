@@ -29,14 +29,14 @@ const ubid = (bound: Address, tokenId: bigint, standard = Standard.ERC721) => co
 function fakeChain(logs: { address: Address; topics: Hex[]; data?: Hex; block: bigint }[]) {
   const calls: { addresses: Address[]; from: bigint; to: bigint }[] = [];
   const client = {
-    request: async ({ method, params }: { method: string; params: [{ address: Address[]; fromBlock: Hex; toBlock: Hex; topics: Hex[][] }] }) => {
+    request: async ({ method, params }: { method: string; params: [{ address: Address[]; fromBlock: Hex; toBlock: Hex; topics: (Hex[] | null)[] }] }) => {
       if (method !== "eth_getLogs") throw new Error(`unexpected ${method}`);
       const [f] = params;
       const from = BigInt(f.fromBlock);
       const to = BigInt(f.toBlock);
       calls.push({ addresses: f.address, from, to });
       return logs
-        .filter((l) => f.address.includes(l.address) && l.block >= from && l.block <= to && f.topics[0].includes(l.topics[0]))
+        .filter((l) => f.address.includes(l.address) && l.block >= from && l.block <= to && f.topics.every((want, k) => want === null || (l.topics[k] !== undefined && want.includes(l.topics[k]))))
         .map((l) => ({ address: l.address, topics: l.topics, data: l.data ?? "0x" }));
     },
   } as unknown as PublicClient;
@@ -158,5 +158,28 @@ describe("collection watcher", () => {
     expect([...dirty.holders].sort()).toEqual([ubid(PUNKS, 7n), ubid(PUNKS, 8n)].sort());
     expect(advisories.watchedTo).toBe(200n);
     expect(calls.map((c) => [c.from, c.to]).slice(1)).toEqual([[126n, 150n], [151n, 175n], [176n, 200n]]);
+  });
+  it("asks a busy contract for its bound tokens only, once it has sent a flood of other transfers", async () => {
+    const flood = Array.from({ length: 30 }, (_, k) => ({ address: PUNKS, topics: [TRANSFER, pad(ALICE), pad(KITTIES), pad(BigInt(1000 + k))], block: 110n }));
+    const { watcher, calls, advisories } = setup([
+      ...flood,
+      ...flood.map((l) => ({ ...l, block: 210n })),
+      { address: PUNKS, topics: [TRANSFER, pad(ALICE), pad(KITTIES), pad(7n)], block: 211n },
+      { address: PUNKS, topics: [OWNERSHIP, pad(ALICE), pad(KITTIES)], block: 212n },
+      { address: KITTIES, topics: [TRANSFER, pad(ALICE), pad(PUNKS), pad(1n)], block: 213n },
+    ], { busyAt: 20 });
+    await watcher.scan(100n);
+    await watcher.scan(200n); // the flood arrives whole, and PUNKS is busy from here on
+    calls.length = 0;
+    const answered: number[] = [];
+    const inner = (watcher as unknown as { client: PublicClient }).client;
+    const real = inner.request.bind(inner) as (a: never) => Promise<unknown[]>;
+    (inner as { request: unknown }).request = async (a: never) => { const r = await real(a); answered.push(r.length); return r; };
+    const dirty = await watcher.scan(300n);
+    // The others as before; PUNKS once for everything but transfers, once for transfers of tokens 7 and 8.
+    expect(calls.map((c) => c.addresses)).toEqual([[KITTIES, OWNED], [PUNKS], [PUNKS]]);
+    expect(answered).toEqual([1, 1, 1]); // none of the second flood came back
+    expect([...dirty.holders].sort()).toEqual([ubid(PUNKS, 7n), ubid(PUNKS, 8n), ubid(KITTIES, 1n)].sort()); // the ownership change marks both PUNKS records
+    expect(advisories.watchedTo).toBe(300n);
   });
 });

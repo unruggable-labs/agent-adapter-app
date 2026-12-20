@@ -149,7 +149,11 @@ export class TokenInventory {
       // A listing that was under way starts again: what it had seen isn't kept.
       this.listings.set(r.address, { state: r.state, method: r.method, supply: r.supply, cursor: 0, empty: 0, listedAt: r.listed_at, checkedAt: r.checked_at });
     }
-    for (const r of db.prepare("SELECT address, token_id, holder, name, image, meta_at FROM collection_tokens").all() as { address: Address; token_id: string; holder: Address; name: string | null; image: string | null; meta_at: number | null }[]) {
+    // A list that grew past the limit (transfers used to add to it without one) is dropped before
+    // anything is read: millions of rows in memory is a process that can't start.
+    for (const r of db.prepare("SELECT address, COUNT(*) AS n FROM collection_tokens GROUP BY address HAVING n > ?").all(this.opts.maxTokens) as { address: Address; n: number }[]) this.tooBig(r.address, r.n, Date.now());
+    // A row at a time: `all()` would hold every row twice while the maps are built.
+    for (const r of db.prepare("SELECT address, token_id, holder, name, image, meta_at FROM collection_tokens").iterate() as Iterable<{ address: Address; token_id: string; holder: Address; name: string | null; image: string | null; meta_at: number | null }>) {
       this.of(r.address).set(BigInt(r.token_id), { holder: r.holder, name: r.name, image: r.image, metaAt: r.meta_at });
     }
   }
@@ -186,8 +190,18 @@ export class TokenInventory {
     if (!l || l.state === "unlisted" || l.state === "toobig") return;
     if (to.toLowerCase() === ZERO_ADDRESS) return this.remove(address, tokenId);
     const had = this.token(address, tokenId);
+    // A contract that never said its supply (so it was listed by trying ids) can turn out to have
+    // millions of tokens: its transfers say so. Past the limit it isn't one we list.
+    if (!had && (this.tokens.get(address)?.size ?? 0) >= this.opts.maxTokens) return this.tooBig(address, this.opts.maxTokens + 1, Date.now());
     this.put(address, tokenId, { holder: to.toLowerCase() as Address, name: had?.name ?? null, image: had?.image ?? null, metaAt: had?.metaAt ?? null });
     this.seen.get(address)?.add(tokenId);
+  }
+
+  private tooBig(address: Address, tokens: number, now: number) {
+    this.opts.log(`Tokens: ${address} has ${tokens > this.opts.maxTokens + 1 ? tokens : "more than " + this.opts.maxTokens} tokens, over the ${this.opts.maxTokens} we list`);
+    this.setListing(address, { state: "toobig", method: null, supply: null, cursor: 0, empty: 0, listedAt: null, checkedAt: now });
+    this.due.delete(address);
+    this.clear(address);
   }
 
   /** The watcher skipped a stretch of blocks: every listed collection is read again. */
