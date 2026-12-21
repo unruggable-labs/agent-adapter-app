@@ -66,6 +66,7 @@ const metaOf = (f: CardFact): CardMeta => ({
 
 /** Cards read back from the file that are kept in memory: the ones a batch is working on, a page is showing. */
 const RECENT_CARDS = 2_000;
+const RECENT_HOLDERS = 20_000;
 
 export interface TxRefFact {
   found: boolean;
@@ -189,6 +190,9 @@ export class AdvisoryStore implements AdvisoryRead {
    */
   private readonly cards = new Map<Hex, CardFact>();
   private readonly index = new Map<Hex, CardMeta>();
+  /** The holders: in the file with one, with the few read lately here (null is "read, and there is none"); all here without. */
+  private readonly recentHolders = new Map<Hex, HolderFact | null>();
+  private holderTotal = 0;
   private readonly recent = new Map<Hex, CardFact>();
   private readonly txRefs = new Map<Hex, TxRefFact>();
   private watchCheckpoint: bigint | null = null;
@@ -235,9 +239,8 @@ export class AdvisoryStore implements AdvisoryRead {
     db.prepare("INSERT OR REPLACE INTO advisory_meta (key, value) VALUES ('schema', ?)").run(SCHEMA);
 
     const parse = <T>(text: string | null): T | null => (text === null ? null : (JSON.parse(text) as T));
-    for (const r of db.prepare("SELECT ubid, holder, ownerless, at FROM advisory_holders").all() as { ubid: Hex; holder: Address | null; ownerless: number | null; at: number }[]) {
-      this.holders.set(r.ubid, { holder: r.holder, ownerless: r.ownerless === null ? null : r.ownerless === 1, at: r.at });
-    }
+    // The holders stay in the file, one per identity: how many there are is all that is read.
+    this.holderTotal = (db.prepare("SELECT COUNT(*) AS n FROM advisory_holders").get() as { n: number }).n;
     for (const r of db.prepare("SELECT address, trust_base, name, collection, at FROM advisory_contracts").all() as { address: Address; trust_base: string | null; name: string | null; collection: string | null; at: number }[]) {
       this.contracts.set(r.address, { trustBase: parse<TrustBase>(r.trust_base), name: r.name, collection: parse<Collection>(r.collection), at: r.at });
     }
@@ -257,7 +260,20 @@ export class AdvisoryStore implements AdvisoryRead {
   }
 
   holder(ubid: Hex): HolderFact | null {
-    return this.holders.get(ubid) ?? null;
+    if (!this.db) return this.holders.get(ubid) ?? null;
+    const had = this.recentHolders.get(ubid);
+    if (had !== undefined) return had;
+    const r = statement(this.db, "SELECT holder, ownerless, at FROM advisory_holders WHERE ubid = ?").get(ubid) as { holder: Address | null; ownerless: number | null; at: number } | undefined;
+    const fact = r ? { holder: r.holder, ownerless: r.ownerless === null ? null : r.ownerless === 1, at: r.at } : null;
+    if (this.recentHolders.size >= RECENT_HOLDERS) this.recentHolders.delete(this.recentHolders.keys().next().value!);
+    this.recentHolders.set(ubid, fact);
+    return fact;
+  }
+
+  /** The UBIDs that have a holder reading: for working out, once, which identities have none. Not kept. */
+  heldUbids(): Set<Hex> {
+    if (!this.db) return new Set(this.holders.keys());
+    return new Set((this.db.prepare("SELECT ubid FROM advisory_holders").all() as { ubid: Hex }[]).map((r) => r.ubid));
   }
 
   contract(address: Address): ContractFacts | null {
@@ -304,7 +320,7 @@ export class AdvisoryStore implements AdvisoryRead {
 
   /** How many identities have a holder reading - the worker's first-pass progress. */
   get holderCount(): number {
-    return this.holders.size;
+    return this.db ? this.holderTotal : this.holders.size;
   }
 
   /** The last block the collection watcher scanned (watch.ts), or null before its first scan. */
@@ -322,7 +338,13 @@ export class AdvisoryStore implements AdvisoryRead {
     /** Marks that go in with the checkpoint that passed the events behind them, or not at all. */
     marks?: Dirty;
   }): void {
-    for (const [k, v] of batch.holders ?? []) this.holders.set(k, v);
+    for (const [k, v] of batch.holders ?? []) {
+      if (this.db) {
+        this.recentHolders.delete(k);
+        if (this.recentHolders.size >= RECENT_HOLDERS) this.recentHolders.delete(this.recentHolders.keys().next().value!);
+        this.recentHolders.set(k, v);
+      } else this.holders.set(k, v);
+    }
     const renamed: Address[] = [];
     for (const [k, v] of batch.contracts ?? []) {
       const key = k.toLowerCase() as Address;
@@ -355,7 +377,10 @@ export class AdvisoryStore implements AdvisoryRead {
       for (const [k, v] of batch.cards ?? []) d.run(k, v.key, json(v.card), v.at, json(v.sources ?? null));
       const t = db.prepare("INSERT OR REPLACE INTO advisory_txrefs (hash, found, at) VALUES (?, ?, ?)");
       for (const [k, v] of batch.txRefs ?? []) t.run(k.toLowerCase(), v.found ? 1 : 0, v.at);
-      if (batch.holders?.size) this.onHolders?.(batch.holders);
+      if (batch.holders?.size) {
+        this.holderTotal = (statement(db, "SELECT COUNT(*) AS n FROM advisory_holders").get() as { n: number }).n;
+        this.onHolders?.(batch.holders);
+      }
       named();
       this.mark(batch.marks);
       if (batch.watchedTo !== undefined) db.prepare("INSERT OR REPLACE INTO advisory_meta (key, value) VALUES ('watch_checkpoint', ?)").run(batch.watchedTo.toString());

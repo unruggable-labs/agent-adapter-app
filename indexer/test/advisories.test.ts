@@ -59,4 +59,26 @@ describe("the advisory store's cards", () => {
     expect(store.card(ubid(3999))?.card?.name).toBe("N2999");
     expect(store.card(ubid(1))?.card?.name).toBe("Uno");
   });
+  it("keeps holders in the file too, and answers the same as a store that holds them", () => {
+    const db = new DatabaseSync(":memory:");
+    const filed = new AdvisoryStore(db);
+    const held = new AdvisoryStore();
+    const holders = new Map([
+      [ubid(1), { holder: "0x00000000000000000000000000000000000000a1" as const, ownerless: false, at: 5 }],
+      [ubid(2), { holder: null, ownerless: true, at: 6 }],
+      [ubid(3), { holder: null, ownerless: null, at: 7 }],
+    ]);
+    expect(filed.holder(ubid(1))).toBeNull(); // asked before there is one: remembered as none, until one is written
+    filed.write({ holders });
+    held.write({ holders });
+    const reopened = new AdvisoryStore(db);
+    for (const store of [filed, reopened]) {
+      for (const u of [ubid(1), ubid(2), ubid(3), ubid(9)]) expect(store.holder(u), u).toEqual(held.holder(u));
+      expect(store.holderCount).toBe(3);
+      expect([...store.heldUbids()].sort()).toEqual([...held.heldUbids()].sort());
+    }
+    filed.write({ holders: new Map([[ubid(1), { holder: "0x00000000000000000000000000000000000000b2" as const, ownerless: false, at: 9 }], [ubid(4), { holder: null, ownerless: null, at: 9 }]]) });
+    expect(filed.holder(ubid(1))?.holder).toBe("0x00000000000000000000000000000000000000b2");
+    expect(filed.holderCount).toBe(4);
+  });
 });
