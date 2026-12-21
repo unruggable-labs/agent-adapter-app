@@ -2,6 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { Address, Hex } from "viem";
 import type { AdvisoryStore, HolderFact } from "./advisories.js";
 import { encode } from "./codec.js";
+import { epoch } from "./statements.js";
 import type { AttestationRecord, IdentityState, OrderKey, ProjectionStore } from "./projection.js";
 
 /**
@@ -203,7 +204,7 @@ export class Tables {
 
   /** A number that changes whenever the rows do. A reader's is SQLite's own count of other connections' commits. */
   protected changes(): number {
-    return (this.db.prepare("PRAGMA data_version").get() as { data_version: number }).data_version;
+    return epoch(this.db);
   }
 
   protected identityTotal(): number {

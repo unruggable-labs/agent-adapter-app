@@ -2,7 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { Address, Hex } from "viem";
 import type { Standard } from "./ubid.js";
 import { decode } from "./codec.js";
-import { statement } from "./statements.js";
+import { Kept, statement } from "./statements.js";
 import { StoreView, type AgentState, type AttestationRecord, type HistoryEntry, type IdentityState, type WalletDesignation } from "./projection.js";
 
 /**
@@ -23,20 +23,44 @@ export class SqlStore extends StoreView {
     readonly upgradeBlock: bigint | null = null,
   ) {
     super();
+    this.identities = new Kept(db, 20_000);
+    this.about = new Kept(db, 20_000);
+    this.reputations = new Kept(db, 20_000);
+    this.designations = new Kept(db, 5_000);
+    this.agents = new Kept(db, 20_000);
   }
 
+  // What was read lately, until the file changes (statements.ts Kept).
+  private readonly identities: Kept<Hex, IdentityState | undefined>;
+  private readonly about: Kept<Hex, readonly AttestationRecord[]>;
+  private readonly reputations: Kept<Hex, ReturnType<StoreView["reputation"]>>;
+  private readonly designations: Kept<Address, WalletDesignation | null>;
+  private readonly agents: Kept<string, AgentState | undefined>;
+
+
   identity(ubid: Hex): IdentityState | undefined {
-    const row = statement(this.db, "SELECT state FROM rm_identities WHERE ubid = ?").get(ubid) as { state: string } | undefined;
-    return row ? decode<IdentityState>(row.state) : undefined;
+    return this.identities.get(ubid, () => {
+      const row = statement(this.db, "SELECT state FROM rm_identities WHERE ubid = ?").get(ubid) as { state: string } | undefined;
+      return row ? decode<IdentityState>(row.state) : undefined;
+    });
   }
 
   attestationsAbout(ubid: Hex): readonly AttestationRecord[] {
-    return (statement(this.db, "SELECT record FROM rm_attestations WHERE ubid = ? ORDER BY block, log_index").all(ubid) as { record: string }[]).map((r) => decode<AttestationRecord>(r.record));
+    return this.about.get(ubid, () =>
+      (statement(this.db, "SELECT record FROM rm_attestations WHERE ubid = ? ORDER BY block, log_index").all(ubid) as { record: string }[]).map((r) => decode<AttestationRecord>(r.record)),
+    );
+  }
+
+  /** The same rules, the answer kept: a reputation is asked for with every row of every list. */
+  override reputation(ubid: Hex) {
+    return this.reputations.get(ubid, () => super.reputation(ubid));
   }
 
   designation(address: Address): WalletDesignation | null {
-    const row = statement(this.db, "SELECT designation FROM rm_wallets WHERE address = ?").get(address) as { designation: string } | undefined;
-    return row ? decode<WalletDesignation>(row.designation) : null;
+    return this.designations.get(address, () => {
+      const row = statement(this.db, "SELECT designation FROM rm_wallets WHERE address = ?").get(address) as { designation: string } | undefined;
+      return row ? decode<WalletDesignation>(row.designation) : null;
+    });
   }
 
   /** One statement by its id. */
@@ -51,8 +75,10 @@ export class SqlStore extends StoreView {
   }
 
   agent(agentId: bigint): AgentState | undefined {
-    const row = statement(this.db, "SELECT state FROM rm_agents WHERE agent_id = ?").get(agentId.toString()) as { state: string } | undefined;
-    return row ? decode<AgentState>(row.state) : undefined;
+    return this.agents.get(agentId.toString(), () => {
+      const row = statement(this.db, "SELECT state FROM rm_agents WHERE agent_id = ?").get(agentId.toString()) as { state: string } | undefined;
+      return row ? decode<AgentState>(row.state) : undefined;
+    });
   }
 
   identityRefs(): Iterable<{ ubid: Hex; boundAddress: Address; standard: Standard }> {

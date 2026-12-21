@@ -5,6 +5,7 @@ import { warmPictures } from "./pictures.js";
 import type { ProjectionStore } from "./projection.js";
 import { withRpcWorkload } from "./rpc-budget.js";
 import { Standard } from "./ubid.js";
+import { epoch } from "./statements.js";
 
 /**
  * Every token of a collection, not only the ones with a record: which exist and who holds each.
@@ -149,7 +150,7 @@ export class SqlTokens implements TokenRead {
   }
 
   private of(address: Address) {
-    const at = (this.db.prepare("PRAGMA data_version").get() as { data_version: number }).data_version;
+    const at = epoch(this.db);
     let k = this.kept.find((x) => x.address === address);
     if (k && k.at === at) return k;
     const tokens = new Map<bigint, TokenFact>();

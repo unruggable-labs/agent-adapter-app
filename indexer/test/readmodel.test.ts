@@ -8,10 +8,11 @@ import { SqlStore } from "../src/sqlstore.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { openChain, reportStatus, Requests, takeRequests } from "../src/reader.js";
+import { openChain, reportStatus, Requests, requestsFile, takeRequests } from "../src/reader.js";
 import { handleApi, type ApiChain } from "../src/service.js";
 import { TokenInventory } from "../src/tokens.js";
 import type { ChainStatus } from "../src/runtime.js";
+import { setFreshnessInterval } from "../src/statements.js";
 import { AttestationType, computeAttestationId, computeUbid, Standard } from "../src/ubid.js";
 import { ViewCache, ViewReader } from "../src/views.js";
 import { AdvisoryStore, SqlAdvisories } from "../src/advisories.js";
@@ -221,9 +222,9 @@ describe("the API, from the file alone", () => {
     const tokens = new TokenInventory(a.store, {} as PublicClient, a.db);
     a.model.flush();
     const status: ChainStatus = { state: "live", syncedTo: "99", head: "99", lastSyncAt: 5, error: null };
-    reportStatus(a.db, status, []);
+    reportStatus(join(dir, `${slug}.sqlite`), status, []);
     const memory: ApiChain = { ...a.scope, tokens, chainId, adapter: ADAPTER, status: () => status };
-    const file = openChain({ slug, label: slug, chainId, adapter: ADAPTER }, new DatabaseSync(join(dir, `${slug}.sqlite`)), { timeOf: a.scope.timeOf });
+    const file = openChain({ slug, label: slug, chainId, adapter: ADAPTER }, join(dir, `${slug}.sqlite`), { timeOf: a.scope.timeOf });
     return { ...a, memory, file };
   }
 
@@ -267,12 +268,45 @@ describe("the API, from the file alone", () => {
 
       // What the reader would like read reaches the worker as rows: an out-of-date card, the names of unbound tokens.
       const asked = { cards: [] as Hex[], tokens: [] as string[] };
-      takeRequests(new Requests(a.db), { card: (u) => asked.cards.push(u), tokens: (address, ids) => asked.tokens.push(...ids.map((i) => `${address}:${i}`)) });
+      takeRequests(new Requests(new DatabaseSync(requestsFile(join(dir, "alpha.sqlite")))), { card: (u) => asked.cards.push(u), tokens: (address, ids) => asked.tokens.push(...ids.map((i) => `${address}:${i}`)) });
       expect(asked.cards.length).toBeGreaterThan(0);
       expect(asked.tokens).toContain(`${PUNKS}:900000`);
-      takeRequests(new Requests(a.db), { card: (u) => asked.cards.push(`again:${u}` as Hex), tokens: () => {} });
+      takeRequests(new Requests(new DatabaseSync(requestsFile(join(dir, "alpha.sqlite")))), { card: (u) => asked.cards.push(`again:${u}` as Hex), tokens: () => {} });
       expect(asked.cards.some((c) => c.startsWith("again"))).toBe(false); // taken once
     } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps what it read until the file changes, and answers with the change as soon as it has", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "adapter-reader-"));
+    try {
+      const a = served("alpha", 1n, 1, dir);
+      const ubid = a.tokens[4].ubid;
+      const stars = async () => JSON.parse((await handleApi([a.file], `identity/${ubid}`)).body).reputation.stars as number;
+      const first = await stars();
+      // The file changes: the next answer has it.
+      a.star(address(0xe1), ubid);
+      a.model.flush();
+      expect(await stars()).toBe(first + 1);
+      // Between two looks at whether the file changed, what was read is what is answered...
+      setFreshnessInterval(60_000);
+      expect(await stars()).toBe(first + 1);
+      a.star(address(0xe2), ubid);
+      a.model.flush();
+      expect(await stars()).toBe(first + 1);
+      // ...and at the next look, the change.
+      setFreshnessInterval(0);
+      expect(await stars()).toBe(first + 2);
+      // The status and the requests are not in the chain's file, so neither is a change to it.
+      setFreshnessInterval(0);
+      const kept = a.file.store.identity(ubid);
+      reportStatus(join(dir, "alpha.sqlite"), { state: "live", syncedTo: "100", head: "100", lastSyncAt: 6, error: null }, []);
+      a.file.views.requestCardRefresh(a.tokens[1]);
+      expect(a.file.store.identity(ubid)).toBe(kept); // the very same object: nothing was read again
+      expect(a.file.status().syncedTo).toBe("100");
+    } finally {
+      setFreshnessInterval(0);
       rmSync(dir, { recursive: true, force: true });
     }
   });
@@ -281,7 +315,7 @@ describe("the API, from the file alone", () => {
     const dir = mkdtempSync(join(tmpdir(), "adapter-reader-"));
     try {
       const a = served("alpha", 1n, 1, dir);
-      const later = openChain({ slug: "alpha", label: "alpha", chainId: 1n, adapter: ADAPTER }, new DatabaseSync(join(dir, "alpha.sqlite")), { now: () => Date.now() + 10 * 60_000 });
+      const later = openChain({ slug: "alpha", label: "alpha", chainId: 1n, adapter: ADAPTER }, join(dir, "alpha.sqlite"), { now: () => Date.now() + 10 * 60_000 });
       expect(a.file.problems()).toEqual([]);
       expect(later.status().state).toBe("stalled");
       expect(later.problems()[0]).toContain("hasn't reported for 600 seconds");

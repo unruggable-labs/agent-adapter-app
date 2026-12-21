@@ -135,10 +135,12 @@ It is off until switched on, and with it off nothing changes:
 To go back: remove the line and run `setup.sh` again. It stops the API units and the indexers
 take the public ports back.
 
-The API asks the worker for things by leaving rows in the file (a card that is out of date, the
-names of the tokens on a page), and shows the indexer's status from a row it writes every five
-seconds. If that row goes 90 seconds without being written, `/api/health` says the indexing
-process has stopped reporting, and the site keeps serving what is stored.
+The API asks the worker for things by leaving rows in `data/<chain>.sqlite.requests` (a card
+that is out of date, the names of the tokens on a page), and shows the indexer's status from
+`data/<chain>.sqlite.status.json`, which the indexer replaces every five seconds. If that file
+goes 90 seconds without being written, `/api/health` says the indexing process has stopped
+reporting, and the site keeps serving what is stored. Both sit beside the chain's file, not in
+it: the API keeps what it has read until the chain's file changes, and these change all the time.
 
 ## Health
 

@@ -1,4 +1,5 @@
-import type { DatabaseSync } from "node:sqlite";
+import { DatabaseSync } from "node:sqlite";
+import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import type { Address, Hex } from "viem";
 import { SqlAdvisories } from "./advisories.js";
 import type { OrderKey } from "./projection.js";
@@ -53,18 +54,27 @@ export class Requests {
 /** A status older than this means the indexing process has stopped saying how it is. */
 const STATUS_STALE_MS = 90_000;
 
+/**
+ * Beside a chain's file: its status (JSON, replaced whole every few seconds) and the requests
+ * (a small SQLite file both processes open). Neither is in the chain's own file, because every
+ * commit there tells a reader the file has changed and to forget what it kept (statements.ts) -
+ * and these change all the time while the registry doesn't.
+ */
+export const statusFile = (path: string) => `${path}.status.json`;
+export const requestsFile = (path: string) => `${path}.requests`;
+
 /** The indexing process says how the chain is, for the API to show. */
-export function reportStatus(db: DatabaseSync, status: ChainStatus, problems: string[]): void {
-  db.exec("CREATE TABLE IF NOT EXISTS api_status (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID");
-  db.prepare("INSERT OR REPLACE INTO api_status (key, value) VALUES ('status', ?)").run(JSON.stringify({ status, problems, at: Date.now() }));
+export function reportStatus(path: string, status: ChainStatus, problems: string[]): void {
+  const file = statusFile(path);
+  writeFileSync(`${file}.tmp`, JSON.stringify({ status, problems, at: Date.now() }));
+  renameSync(`${file}.tmp`, file); // whole or not at all: a reader never sees half of it
 }
 
-function readStatus(db: DatabaseSync): { status: ChainStatus; problems: string[]; at: number } | null {
+function readStatus(path: string): { status: ChainStatus; problems: string[]; at: number } | null {
   try {
-    const row = db.prepare("SELECT value FROM api_status WHERE key = 'status'").get() as { value: string } | undefined;
-    return row ? (JSON.parse(row.value) as { status: ChainStatus; problems: string[]; at: number }) : null;
+    return JSON.parse(readFileSync(statusFile(path), "utf8")) as { status: ChainStatus; problems: string[]; at: number };
   } catch {
-    return null; // no table yet: the indexing process hasn't started on this file
+    return null; // not there yet: the indexing process hasn't started on this file
   }
 }
 
@@ -78,10 +88,15 @@ export interface ChainFile {
 }
 
 /** Open a chain's file for serving. `timeOf` is for tests; a chain's block times are in its `blocks` table. */
-export function openChain(info: ChainFile, db: DatabaseSync, opts: { timeOf?: (order: OrderKey) => number | null; now?: () => number } = {}): ServedChain {
+export function openChain(info: ChainFile, path: string, opts: { timeOf?: (order: OrderKey) => number | null; now?: () => number } = {}): ServedChain {
+  const db = new DatabaseSync(path);
+  // The indexing process writes this file; wait for it rather than fail a request.
+  db.exec("PRAGMA busy_timeout = 10000");
+  const asked = new DatabaseSync(requestsFile(path));
+  asked.exec("PRAGMA busy_timeout = 2000");
   const store = new SqlStore(db, info.chainId, info.adapter.toLowerCase() as Address, info.upgradeBlock ?? null);
   const views = new ViewReader(store, new SqlAdvisories(db));
-  const requests = new Requests(db);
+  const requests = new Requests(asked);
   views.cardRequested = (id) => requests.ask("card", id.ubid);
   const tokens = new SqlTokens(db, (address, ids) => { for (const id of ids) requests.ask("token", `${address}:${id}`); });
   const now = opts.now ?? Date.now;
@@ -112,12 +127,12 @@ export function openChain(info: ChainFile, db: DatabaseSync, opts: { timeOf?: (o
     db,
     timeOf,
     status(): ChainStatus {
-      const s = readStatus(db);
+      const s = readStatus(path);
       if (!s) return { state: "syncing", syncedTo: null, head: null, lastSyncAt: null, error: "the indexing process hasn't reported yet" };
       return now() - s.at > STATUS_STALE_MS ? { ...s.status, state: s.status.state === "paused" ? "paused" : "stalled", error: silent(s.at) } : s.status;
     },
     problems(): string[] {
-      const s = readStatus(db);
+      const s = readStatus(path);
       if (!s) return ["the indexing process hasn't reported yet"];
       return now() - s.at > STATUS_STALE_MS ? [silent(s.at)] : s.problems;
     },

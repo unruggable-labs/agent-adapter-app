@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import { statement } from "./statements.js";
+import { Kept, statement } from "./statements.js";
 import type { Address, Hex } from "viem";
 import type { Collection } from "./collection.js";
 import type { Card, CardSources } from "./images.js";
@@ -104,19 +104,40 @@ export interface AdvisoryRead {
 
 /** The advisories read from the chain's file, a row at a time. Nothing here writes. */
 export class SqlAdvisories implements AdvisoryRead {
-  constructor(private readonly db: DatabaseSync) {}
+  private readonly holders: Kept<Hex, HolderFact | null>;
+  private readonly contracts: Kept<string, ContractFacts | null>;
+  private readonly cards: Kept<Hex, CardFact | null>;
+
+  constructor(private readonly db: DatabaseSync) {
+    // What was read lately, until the file changes (statements.ts Kept).
+    this.holders = new Kept(db, 20_000);
+    this.contracts = new Kept(db, 5_000);
+    this.cards = new Kept(db, 20_000);
+  }
 
   holder(ubid: Hex): HolderFact | null {
+    return this.holders.get(ubid, () => this.readHolder(ubid));
+  }
+
+  contract(address: Address): ContractFacts | null {
+    return this.contracts.get(address.toLowerCase(), () => this.readContract(address));
+  }
+
+  card(ubid: Hex): CardFact | null {
+    return this.cards.get(ubid, () => this.readCard(ubid));
+  }
+
+  private readHolder(ubid: Hex): HolderFact | null {
     const r = statement(this.db, "SELECT holder, ownerless, at FROM advisory_holders WHERE ubid = ?").get(ubid) as { holder: Address | null; ownerless: number | null; at: number } | undefined;
     return r ? { holder: r.holder, ownerless: r.ownerless === null ? null : r.ownerless === 1, at: r.at } : null;
   }
 
-  contract(address: Address): ContractFacts | null {
+  private readContract(address: Address): ContractFacts | null {
     const r = statement(this.db, "SELECT trust_base, name, collection, at FROM advisory_contracts WHERE address = ?").get(address.toLowerCase()) as { trust_base: string | null; name: string | null; collection: string | null; at: number } | undefined;
     return r ? { trustBase: r.trust_base === null ? null : (JSON.parse(r.trust_base) as TrustBase), name: r.name, collection: r.collection === null ? null : (JSON.parse(r.collection) as Collection), at: r.at } : null;
   }
 
-  card(ubid: Hex): CardFact | null {
+  private readCard(ubid: Hex): CardFact | null {
     const r = statement(this.db, "SELECT key, card, at, sources FROM advisory_cards WHERE ubid = ?").get(ubid) as { key: string; card: string | null; at: number; sources: string | null } | undefined;
     return r ? { key: r.key, card: r.card === null ? null : (JSON.parse(r.card) as Card), at: r.at, ...(r.sources ? { sources: JSON.parse(r.sources) as CardSources } : {}) } : null;
   }

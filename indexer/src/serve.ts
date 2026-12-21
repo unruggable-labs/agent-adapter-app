@@ -11,7 +11,6 @@ import { Ingester } from "./ingest.js";
 import { ProjectionStore } from "./projection.js";
 import { ChainRuntime } from "./runtime.js";
 import { startServer, type ServedChain } from "./server.js";
-import { DatabaseSync } from "node:sqlite";
 import { existsSync } from "node:fs";
 import { openChain } from "./reader.js";
 
@@ -182,13 +181,10 @@ function serveFiles(names: NetworkName[], several: boolean, dataDir: string): vo
     try {
       if (net.fromBlock === null) continue;
       if (!existsSync(path)) throw new Error(`${path} isn't there yet: the indexing process makes it`);
-      const db = new DatabaseSync(path);
-      // The indexing process writes this file; wait for it rather than fail a request.
-      db.exec("PRAGMA busy_timeout = 10000");
       chains.push(openChain({
         slug: name, label: LABELS[name], host: "host" in net ? net.host : undefined, chainId: net.chainId, adapter: net.adapter,
         upgradeBlock: "upgradeBlock" in net && net.upgradeBlock > net.fromBlock ? net.upgradeBlock : null,
-      }, db));
+      }, path));
     } catch (e) {
       const error = e instanceof Error ? e.message.split("\n")[0] : String(e);
       console.error(`[${name}] CAN'T BE SERVED, carrying on without it: ${error}`);

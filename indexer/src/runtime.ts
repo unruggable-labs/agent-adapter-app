@@ -8,7 +8,8 @@ import { ViewCache } from "./views.js";
 import { TokenInventory } from "./tokens.js";
 import { CollectionWatcher } from "./watch.js";
 import { followHolders, ReadModel } from "./readmodel.js";
-import { reportStatus, Requests, takeRequests } from "./reader.js";
+import { reportStatus, Requests, requestsFile, takeRequests } from "./reader.js";
+import { DatabaseSync } from "node:sqlite";
 
 /**
  * One chain, running: its event log and fold, the poller that keeps it synced, the view worker
@@ -161,12 +162,13 @@ export class ChainRuntime implements ChainInfo {
       // reported is found within the hour and said in the log.
       // For a process that serves this chain from its file (reader.ts): how the indexing is going,
       // written every few seconds, and what it asked to have read, taken every second.
-      const requests = new Requests(log.connection);
-      const report = () => { try { reportStatus(log.connection, this.status(), this.problems()); } catch (e) { this.say(`Status: not written: ${firstLine(e)}`); } };
+      const onDisk = log.path !== ":memory:";
+      const requests = onDisk ? new Requests(new DatabaseSync(requestsFile(log.path))) : null;
+      const report = () => { try { if (onDisk) reportStatus(log.path, this.status(), this.problems()); } catch (e) { this.say(`Status: not written: ${firstLine(e)}`); } };
       report();
       setInterval(report, 5_000).unref?.();
       setInterval(() => {
-        if (this.enrichmentMode === "off" || this.stopped) return;
+        if (!requests || this.enrichmentMode === "off" || this.stopped) return;
         try {
           takeRequests(requests, {
             card: (ubid) => { const id = this.store.identities.get(ubid); if (id) this.views.requestCardRefresh(id); },
