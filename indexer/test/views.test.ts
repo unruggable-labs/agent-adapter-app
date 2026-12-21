@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { ContractFunctionRevertedError, ContractFunctionZeroDataError, HttpRequestError, type Address, type Hex, type PublicClient } from "viem";
-import { ProjectionStore, type LogEvent } from "../src/projection.js";
+import { ProjectionStore, type IdentityState, type LogEvent } from "../src/projection.js";
 import { AdvisoryStore } from "../src/advisories.js";
 import { EventLog } from "../src/eventlog.js";
 import { AttestationType, computeAttestationId, computeUbid, Standard } from "../src/ubid.js";
@@ -71,6 +71,33 @@ describe("identity views", () => {
       views.mark({ holders: new Set([oldest.ubid]), cards: new Set(), contracts: new Set() });
       for (let i = 0; i < 100 && views.read < 2; i++) await new Promise((resolve) => setTimeout(resolve, 5));
       expect(calls.filter((call) => call.startsWith("ownerOf"))).toEqual(["ownerOf 25001", "ownerOf 1"]);
+    } finally { views.stop(); }
+  });
+
+  it("event-only mode keeps a short list of who might need a read, fed by events and marks, and walks nobody", async () => {
+    const store = new ProjectionStore(CHAIN, ADAPTER);
+    for (let token = 1; token <= 3_000; token++) store.apply(registered(token, BigInt(token)));
+    const { client, calls } = fakeChain();
+    const views = new ViewCache(store, client, { eventOnly: true, batch: 5, concurrency: 1, tickMs: 5, gapMs: 0 });
+    const candidates = () => (views as unknown as { candidates(): IdentityState[] }).candidates().map((i) => i.tokenId);
+    // Three thousand identities from before this process, and nobody to look at.
+    expect(candidates()).toEqual([]);
+    views.start();
+    try {
+      // An event makes one a candidate, and only that one.
+      store.apply(registered(3_001, 3_001n));
+      expect(candidates()).toEqual([3_001n]);
+      for (let i = 0; i < 100 && views.read < 1; i++) await new Promise((resolve) => setTimeout(resolve, 5));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(calls.filter((c) => c.startsWith("ownerOf"))).toEqual(["ownerOf 3001"]);
+      expect(candidates()).toEqual([]); // read, so no longer one
+      // A marked contract makes every identity bound to it one, until its facts are read.
+      calls.length = 0;
+      views.mark({ holders: new Set(), cards: new Set(), contracts: new Set([PUNKS]) });
+      expect(candidates().length).toBe(3_001);
+      for (let i = 0; i < 400 && candidates().length > 0; i++) await new Promise((resolve) => setTimeout(resolve, 5));
+      expect(candidates()).toEqual([]);
+      expect(calls.filter((c) => c === "name").length).toBe(1); // the contract's facts, once
     } finally { views.stop(); }
   });
 

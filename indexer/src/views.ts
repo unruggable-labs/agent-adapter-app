@@ -269,6 +269,65 @@ export class ViewCache extends ViewReader {
     if (this.opts.eventOnly) this.initialKeys = new Map([...this.store.identities.values()].map((id) => [id.ubid, cardKey(id)]));
     for (const id of this.store.identities.values()) if (this.advisories.cardMeta(id.ubid)?.pending) this.pendingCards.add(id.ubid);
     this.multicall = Boolean(client.chain?.contracts?.multicall3?.address);
+    if (this.opts.eventOnly) {
+      // Once, over everything: which identities have a card that was never a reading, which have
+      // no holder, which are bound to a contract that is waiting. After this the worker is told
+      // what changes (`heard`) and never walks the registry again.
+      const held = this.advisories.heldUbids();
+      for (const id of this.store.identities.values()) {
+        if (this.cardIncomplete(id)) this.incomplete.add(id.ubid);
+        if (!held.has(id.ubid)) this.unheld.add(id.ubid);
+        if (this.dirty.contracts.has(id.boundAddress)) this.waitingOn(id.boundAddress).add(id.ubid);
+      }
+      this.store.onTouched((ubid) => this.heard(ubid));
+    }
+  }
+
+  /**
+   * Event-only mode: the identities that might be worth a read, so a pass looks at these and not
+   * at every identity there is. It is everything that can make one eligible (`eventEligible`): a
+   * mark, a card key that changed since this process started, a card that was never a reading, a
+   * registration file still to fetch, a contract of its that is marked. Each is added the moment
+   * it becomes so - an event, the watcher's mark, a read that failed - and a pass drops the ones
+   * that turn out not to be eligible any more.
+   */
+  private keyChanged = new Set<Hex>();
+  private incomplete = new Set<Hex>();
+  /** For each marked contract, the identities bound to it. */
+  private byMarkedContract = new Map<Address, Set<Hex>>();
+  private waitingOn(address: Address): Set<Hex> {
+    let s = this.byMarkedContract.get(address);
+    if (!s) this.byMarkedContract.set(address, (s = new Set()));
+    return s;
+  }
+
+  /** An event touched this UBID (the store says so as it applies it). */
+  private heard(ubid: Hex): void {
+    const id = this.store.identities.get(ubid);
+    if (!id) return;
+    if (this.initialKeys.get(ubid) !== cardKey(id)) this.keyChanged.add(ubid);
+    if (!this.advisories.holder(ubid)) this.unheld.add(ubid);
+    if (this.dirty.contracts.has(id.boundAddress)) this.waitingOn(id.boundAddress).add(ubid);
+  }
+
+  /** The candidates, newest first: the order unread identities are taken in. */
+  private candidates(): IdentityState[] {
+    const pool = new Set<Hex>([...this.keyChanged, ...this.incomplete, ...this.pendingCards]);
+    for (const [address, ubids] of this.byMarkedContract) {
+      if (!this.dirty.contracts.has(address)) this.byMarkedContract.delete(address);
+      else for (const u of ubids) pool.add(u);
+    }
+    const out: IdentityState[] = [];
+    for (const ubid of pool) {
+      const id = this.store.identities.get(ubid);
+      if (id && this.eventEligible(id)) out.push(id);
+      else {
+        // Not (or no longer) eligible by these: a pending card is dropped where it is settled, not here.
+        this.keyChanged.delete(ubid);
+        this.incomplete.delete(ubid);
+      }
+    }
+    return out.sort((a, b) => (a.created.blockNumber === b.created.blockNumber ? b.created.logIndex - a.created.logIndex : a.created.blockNumber > b.created.blockNumber ? -1 : 1));
   }
 
   /** Whether holder reads go through Multicall3. Off where the chain has none, or once it failed. */
@@ -319,6 +378,11 @@ export class ViewCache extends ViewReader {
   /** The collection watcher saw these change: read them ahead of everything else. */
   mark(d: Dirty) {
     this.advisories.markAll(d);
+    // A marked contract makes every identity bound to it a candidate: found once, here, not on every pass.
+    if (this.opts.eventOnly) for (const address of d.contracts) if (!this.byMarkedContract.has(address)) {
+      const waiting = this.waitingOn(address);
+      for (const id of this.store.identitiesBoundTo(address)) waiting.add(id.ubid);
+    }
     if (this.timer) this.pump();
   }
 
@@ -568,7 +632,8 @@ export class ViewCache extends ViewReader {
   /** The next batch worth a read, possibly empty: marked first, then never-read newest first, then the stale. */
   private nextBatch(): IdentityState[] {
     const now = Date.now();
-    if (this.newest.length !== this.store.identities.size) this.newest = [...this.store.identities.values()].reverse();
+    // Event-only mode looks at the candidates; the other mode sweeps, so it walks them all, newest first.
+    if (!this.opts.eventOnly) this.newestFirst();
     const out: IdentityState[] = [];
     const taken = new Set<Hex>();
     const take = (id: IdentityState) => {
@@ -588,8 +653,7 @@ export class ViewCache extends ViewReader {
       if (take(id)) return out;
     }
     const stale: { id: IdentityState; at: number }[] = [];
-    for (const id of this.newest) {
-      if (this.opts.eventOnly && !this.eventEligible(id)) continue;
+    for (const id of this.opts.eventOnly ? this.candidates() : this.newest) {
       if (this.inflight.has(id.ubid) || taken.has(id.ubid) || this.backingOff(id.ubid, now)) continue;
       const h = this.advisories.holder(id.ubid);
       if (!h || marked(id) || this.cardDue(id, now) || (this.contractDue(id.boundAddress, now) && !this.inflightAddress(id.boundAddress))) {
@@ -617,7 +681,6 @@ export class ViewCache extends ViewReader {
    * event-only mode exists to rule out.
    */
   private unheld = new Set<Hex>();
-  private unheldSize = -1;
   private readingHolders = false;
   private rereadLeft = -1;
   /**
@@ -628,10 +691,6 @@ export class ViewCache extends ViewReader {
   private heavy = new Set<Hex>();
   private readHoldersOnly() {
     if (!this.multicall || this.readingHolders) return;
-    if (this.opts.eventOnly && this.unheldSize !== this.store.identities.size) {
-      this.unheldSize = this.store.identities.size;
-      this.unheld = new Set([...this.store.identities.values()].filter((id) => !this.advisories.holder(id.ubid)).map((id) => id.ubid));
-    }
     const reread = this.advisories.reread;
     if (this.unheld.size === 0 && reread.size === 0) return;
     const now = Date.now();
@@ -698,6 +757,12 @@ export class ViewCache extends ViewReader {
     return this.rereadLeft;
   }
 
+  /** Every identity, newest first: for the mode that sweeps, and the slow backfill. Made again when the registry has grown. */
+  private newestFirst(): IdentityState[] {
+    if (this.newest.length !== this.store.identities.size) this.newest = [...this.store.identities.values()].reverse();
+    return this.newest;
+  }
+
   private backingOff(ubid: Hex, now: number): boolean {
     return (this.retryAt.get(ubid) ?? 0) > now;
   }
@@ -752,7 +817,7 @@ export class ViewCache extends ViewReader {
     const perHour = this.opts.backfillPerHour;
     const now = Date.now();
     if (!this.opts.eventOnly || !(perHour > 0) || now - this.lastBackfillAt < 3_600_000 / perHour) return;
-    const id = this.newest.find((i) => this.cardOutdated(i) && !this.inflight.has(i.ubid) && !this.backingOff(i.ubid, now));
+    const id = this.newestFirst().find((i) => this.cardOutdated(i) && !this.inflight.has(i.ubid) && !this.backingOff(i.ubid, now));
     if (!id) return;
     this.lastBackfillAt = now;
     this.inflightBatches++;

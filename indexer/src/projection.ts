@@ -340,6 +340,12 @@ export class ProjectionStore extends StoreView {
     this.generation++;
   }
 
+  private readonly listeners: ((ubid: Hex) => void)[] = [];
+  /** Be told, as it happens, each UBID an event touches: for whoever keeps a short list of what to look at again (views.ts). */
+  onTouched(heard: (ubid: Hex) => void): void {
+    this.listeners.push(heard);
+  }
+
   private touchedWallets = new Set<Address>();
   /** The addresses whose wallet designation changed since this was last asked. */
   drainTouchedWallets(): Set<Address> {
@@ -474,6 +480,7 @@ export class ProjectionStore extends StoreView {
   private record(ubid: Hex, ev: LogEvent, order: OrderKey, actor: Address | null, effect: string, outcome: HistoryEntry["outcome"] = "applied"): void {
     const key = ubid.toLowerCase() as Hex;
     this.touched.add(key);
+    for (const heard of this.listeners) heard(key);
     const list = this.history.get(key) ?? [];
     list.push({ order, transactionHash: ev.transactionHash ?? null, eventName: ev.eventName, actor, effect, outcome, ...(this.isLegacy(order) ? { legacy: true as const } : {}) });
     this.history.set(key, list);
