@@ -4,6 +4,7 @@ import { readFile, rename, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import sharp from "sharp";
 import { fetchContent } from "./gateway.js";
+import { safeFetch, type Transport } from "./safefetch.js";
 
 /**
  * Our own copy of every picture the site shows: a token's, an agent card's, a collection's. The
@@ -42,7 +43,8 @@ const queue: string[] = [];
 const queued = new Set<string>();
 const failedAt = new Map<string, number>();
 let running = 0;
-let fetchImpl: typeof fetch = (...a) => fetch(...a);
+/** A test's own transport; null is the real one (safefetch.ts). */
+let fetchImpl: Transport | null = null;
 
 export function configurePictures(at: string): void {
   dir = at;
@@ -53,7 +55,7 @@ export function configurePictures(at: string): void {
 
 /** Tests swap the network out. */
 export function setPictureFetch(f: typeof fetch): void {
-  fetchImpl = f;
+  fetchImpl = (url, init) => f(url, init);
 }
 
 export function pictureKey(src: string): string {
@@ -142,15 +144,8 @@ async function fetchOriginal(src: string): Promise<Buffer | null> {
   if (own) return (await fetchContent(own[1] as "ipfs" | "ar", own[2]))?.body ?? null;
   if (inline(src)) return decodeInline(src);
   if (!/^https?:\/\//.test(src)) return null;
-  try {
-    const res = await fetchImpl(src, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS), redirect: "follow", headers: { accept: "image/*" } });
-    if (!res.ok) return null;
-    if (Number(res.headers.get("content-length") ?? 0) > MAX_BYTES) return null;
-    const body = Buffer.from(await res.arrayBuffer());
-    return body.length > MAX_BYTES ? null : body;
-  } catch {
-    return null;
-  }
+  // A stranger's URL: public hosts only, and no more of the body than the limit (safefetch.ts).
+  return (await safeFetch(src, { timeoutMs: FETCH_TIMEOUT_MS, maxBytes: MAX_BYTES, accept: "image/*" }, fetchImpl ?? undefined))?.body ?? null;
 }
 
 /** The bytes of a `data:` picture, base64 or percent-encoded. Null when it isn't well formed. */

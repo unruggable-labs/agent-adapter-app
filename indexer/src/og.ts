@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import sharp from "sharp";
 import { fetchContent } from "./gateway.js";
 import { readPicture } from "./pictures.js";
+import { safeFetch } from "./safefetch.js";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import satori from "satori";
@@ -138,9 +139,9 @@ export async function imageData(url: string | null): Promise<string | null> {
       buf = got.body;
     } else {
       if (!/^https?:/.test(url)) return null;
-      const res = await fetch(url, { signal: AbortSignal.timeout(3000) });
-      if (!res.ok || Number(res.headers.get("content-length") ?? 0) > 25_000_000) return null;
-      buf = Buffer.from(await res.arrayBuffer());
+      const got = await safeFetch(url, { timeoutMs: 3000, maxBytes: 25_000_000 });
+      if (!got) return null;
+      buf = got.body;
     }
     if (buf.length > 25_000_000) return null;
     // Let the decoder identify the bytes: gateways often send generic MIME types.

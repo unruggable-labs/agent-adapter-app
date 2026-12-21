@@ -1,6 +1,7 @@
 import { withRpcPurpose } from "./rpc-budget.js";
 import { BaseError, ContractFunctionRevertedError, ContractFunctionZeroDataError, type Address, type PublicClient } from "viem";
 import { fetchContent, parseContentUri, proxyPath } from "./gateway.js";
+import { safeFetch } from "./safefetch.js";
 import type { IdentityState } from "./projection.js";
 import { Standard } from "./ubid.js";
 
@@ -202,13 +203,10 @@ export async function readJson(uri: string, priority = false): Promise<unknown> 
   }
   const url = uri.trim();
   if (!/^https?:/.test(url)) return null;
-  const res = await fetch(url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS), headers: { accept: "application/json" } });
-  if (!res.ok) return null;
-  const length = Number(res.headers.get("content-length") ?? 0);
-  if (length > MAX_JSON_BYTES) return null;
-  const text = await res.text();
-  if (text.length > MAX_JSON_BYTES) return null;
-  return JSON.parse(text);
+  // A stranger's URL: public hosts only, and no more of the body than the limit (safefetch.ts).
+  const got = await safeFetch(url, { timeoutMs: FETCH_TIMEOUT_MS, maxBytes: MAX_JSON_BYTES, accept: "application/json" });
+  if (!got) return null;
+  return JSON.parse(got.body.toString("utf8"));
 }
 
 /** What the browser loads: content-addressed images through our own /ipfs and /ar routes (see
