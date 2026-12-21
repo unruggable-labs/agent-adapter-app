@@ -27,7 +27,7 @@ import type { AttestationRecord, IdentityState, OrderKey, ProjectionStore } from
  */
 
 /** Bumped when a column or its meaning changes: the table is dropped and built again. */
-const SCHEMA = "4";
+const SCHEMA = "5";
 
 export type Registration = "registered" | "counterfactual" | "unclaimed";
 export const registrationOf = (i: IdentityState): Registration => (i.agentIds.length > 0 ? "registered" : i.claimed ? "counterfactual" : "unclaimed");
@@ -47,12 +47,15 @@ export interface IdentityFilter {
    * a 0x prefix (of the UBID, the bound address, the wallet or the holder), or text (in its names).
    */
   q?: string;
-  /** Created in [from, to), unix seconds. */
+  /** Created in [from, to), unix seconds - or, with `byClaim`, first claimed in it. */
   from?: number | null;
   to?: number | null;
+  byClaim?: boolean;
+  /** Has an ERC-8004 agent id starting with these digits. */
+  agentPrefix?: string;
 }
 
-export type IdentityOrder = "newest" | "stars" | "tokenId";
+export type IdentityOrder = "newest" | "stars" | "tokenId" | "oldest";
 
 export interface IdentityRef {
   ubid: Hex;
@@ -61,6 +64,8 @@ export interface IdentityRef {
   stars: number;
   /** The token id as 64 hex digits, so it sorts as the number it is. */
   token: string;
+  /** What a list calls it. */
+  name: string;
 }
 
 interface Row {
@@ -82,9 +87,13 @@ interface Row {
   agent_ids: string;
   /** The identity as the fold holds it (codec.ts): what a process without the fold reads it from. */
   state: string;
+  /** What a list calls it: the order `sort=name` goes by. */
+  name: string;
+  /** When a counterfactual registration was first applied to it, or null if none was. */
+  claimed_time: number | null;
 }
 
-const COLUMNS = ["ubid", "created_block", "created_index", "created_time", "standard", "registration", "claimed", "bound", "token_id", "holder", "wallet", "stars", "text", "agent_ids", "state"] as const;
+const COLUMNS = ["ubid", "created_block", "created_index", "created_time", "standard", "registration", "claimed", "bound", "token_id", "holder", "wallet", "stars", "text", "agent_ids", "state", "name", "claimed_time"] as const;
 const tokenKey = (id: bigint) => id.toString(16).padStart(64, "0");
 
 /** What lists filter and order by. Every one ends newest first, the order within any filter. */
@@ -130,9 +139,10 @@ export interface StatementFilter {
   ubid?: string;
   /** About a UBID that is an identity (resolved) or isn't one yet (unresolved). */
   resolution?: "resolved" | "unresolved";
-  /** Made in [from, to), unix seconds. */
+  /** Made in [from, to), unix seconds - or, with `byFirst`, about a UBID whose first statement was. */
   from?: number | null;
   to?: number | null;
+  byFirst?: boolean;
 }
 
 export interface StatementRef {
@@ -156,23 +166,215 @@ interface StatementRow {
 
 const STATEMENT_COLUMNS = ["attestation_id", "block", "log_index", "time", "type", "attester", "ubid", "standard", "record"] as const;
 
-export class ReadModel {
+/**
+ * The tables, asked. Everything a list needs from them is here and reads only: which identities
+ * or statements are on a page and how many match, the collections and their counts. The indexing
+ * process asks through ReadModel (below), which also writes the rows; a process that only answers
+ * requests holds one of these on the same file.
+ */
+export class Tables {
+  constructor(protected readonly db: DatabaseSync) {}
+
+  /** Bring the rows up to the store before reading. Nothing to do for a reader: the writer is another process. */
+  flush(): void {}
+
+  /** Whether lists can be ordered from the tables: they are there, of this shape, and every row dated. */
+  get usable(): boolean {
+    const now = this.changes();
+    if (this.checked?.at !== now) {
+      let ok = false;
+      try {
+        const schema = (this.db.prepare("SELECT value FROM rm_meta WHERE key = 'schema'").get() as { value: string } | undefined)?.value;
+        const built = this.db.prepare("SELECT 1 FROM rm_meta WHERE key = 'log'").get() !== undefined;
+        ok = schema === SCHEMA && built && (this.db.prepare("SELECT (SELECT COUNT(*) FROM rm_identities WHERE created_time IS NULL) + (SELECT COUNT(*) FROM rm_attestations WHERE time IS NULL) AS n").get() as { n: number }).n === 0;
+      } catch {
+        ok = false; // no tables yet
+      }
+      this.checked = { at: now, ok };
+    }
+    return this.checked.ok;
+  }
+
+  private checked: { at: number; ok: boolean } | null = null;
+  private grouped: { key: string; rows: CollectionRef[] } | null = null;
+
+  /** A number that changes whenever the rows do. A reader's is SQLite's own count of other connections' commits. */
+  protected changes(): number {
+    return (this.db.prepare("PRAGMA data_version").get() as { data_version: number }).data_version;
+  }
+
+  protected identityTotal(): number {
+    return (this.db.prepare("SELECT COUNT(*) AS n FROM rm_identities").get() as { n: number }).n;
+  }
+
+  protected statementTotal(): number {
+    return (this.db.prepare("SELECT COUNT(*) AS n FROM rm_attestations").get() as { n: number }).n;
+  }
+
+  /**
+   * The UBIDs of `take` rows that match, in order, after the first `skip`, and how many match in all.
+   * `newest`: newest first. `stars`: the most starred first, then newest. `tokenId`: lowest id, then newest.
+   * One chain skips in the query; several chains each give their first `offset + limit` to be merged.
+   */
+  select(filter: IdentityFilter, order: IdentityOrder, take: number, skip = 0): { refs: IdentityRef[]; total: number } {
+    this.flush();
+    const where: string[] = [];
+    const args: (string | number)[] = [];
+    const add = (sql: string, ...values: (string | number)[]) => {
+      where.push(sql);
+      args.push(...values);
+    };
+    if (filter.standards) add(`standard IN (${filter.standards.map(() => "?").join(",") || "NULL"})`, ...filter.standards);
+    if (filter.registrations) {
+      const kinds = filter.registrations.filter((r) => r !== "claimed");
+      const any = [kinds.length ? `registration IN (${kinds.map(() => "?").join(",")})` : null, filter.registrations.includes("claimed") ? "claimed = 1" : null].filter(Boolean);
+      add(any.length ? `(${any.join(" OR ")})` : "0", ...kinds);
+    }
+    if (filter.bound) add("bound = ?", filter.bound);
+    if (filter.holder) add("holder = ? AND bound <> ?", filter.holder, filter.holder);
+    if (filter.wallet) add("wallet = ?", filter.wallet);
+    if (filter.not) add("ubid <> ?", filter.not);
+    if (filter.tokenId !== undefined) add("token_id = ?", tokenKey(filter.tokenId));
+    const when = filter.byClaim ? "claimed_time" : "created_time";
+    if (filter.from != null) add(`${when} >= ?`, filter.from);
+    if (filter.to != null) add(`${when} < ?`, filter.to);
+    if (filter.agentPrefix) add("instr(agent_ids, ?) > 0", ` ${filter.agentPrefix}`);
+    if (filter.q) {
+      const q = filter.q;
+      const numeric = /^#?\d+$/.test(q) ? q.replace(/^#/, "") : null;
+      if (numeric !== null) {
+        // The number as it is written is the number, or it is nobody's ("007" is not token 7).
+        if (BigInt(numeric).toString() === numeric) add("(token_id = ? OR instr(agent_ids, ?) > 0)", tokenKey(BigInt(numeric)), ` ${numeric} `);
+        else add("0");
+      } else if (/^0x[0-9a-f]{1,64}$/.test(q)) {
+        // A prefix, as a range: everything from q up to q followed by a letter past f.
+        const end = `${q}g`;
+        add("((ubid >= ? AND ubid < ?) OR (bound >= ? AND bound < ?) OR (wallet >= ? AND wallet < ?) OR (holder >= ? AND holder < ?))", q, end, q, end, q, end, q, end);
+      } else add("instr(text, ?) > 0", q);
+    }
+    const cond = where.length ? `WHERE ${where.join(" AND ")}` : "";
+    const by = order === "stars" ? "stars DESC, " : order === "tokenId" ? "token_id ASC, " : "";
+    const newest = order === "oldest" ? "created_block ASC, created_index ASC" : "created_block DESC, created_index DESC";
+    // Unfiltered, the count is the registry's size: no need to walk the table for it.
+    const total = where.length ? (this.db.prepare(`SELECT COUNT(*) AS n FROM rm_identities ${cond}`).get(...args) as { n: number }).n : this.identityTotal();
+    const rows = this.db.prepare(`SELECT ubid, created_time, stars, token_id, name FROM rm_identities ${cond} ORDER BY ${by}${newest} LIMIT ? OFFSET ?`).all(...args, take, skip) as { ubid: Hex; created_time: number; stars: number; token_id: string; name: string }[];
+    return { refs: rows.map((r) => ({ ubid: r.ubid, time: r.created_time, stars: r.stars, token: r.token_id, name: r.name })), total };
+  }
+
+  /**
+   * The contracts identities are bound to, each with what a list of collections says and orders
+   * by: how many identities, how many minted, the newest one, and the standard most are bound
+   * under (the earliest-seen of them on a tie). `exclude` are the standards that aren't
+   * collections; `bound` asks about one contract.
+   */
+  collections(exclude: number[], bound?: string): CollectionRef[] {
+    this.flush();
+    // Every collection's line changes only when an identity's row does, so between two events
+    // the whole list is the one before.
+    const key = `${this.changes()}:${exclude.join(",")}`;
+    if (!bound && this.grouped?.key === key) return this.grouped.rows;
+    const rows = this.group(exclude, bound);
+    if (!bound) this.grouped = { key, rows };
+    return rows;
+  }
+
+  private group(exclude: number[], bound?: string): CollectionRef[] {
+    const not = exclude.length ? `standard NOT IN (${exclude.map(() => "?").join(",")})` : "1";
+    const one = bound ? " AND bound = ?" : "";
+    const args = bound ? [...exclude, bound] : exclude;
+    // (block, index) as one number, so MAX and MIN pick a row's pair together. An index is under a million.
+    const key = "created_block * 1000000 + created_index";
+    const groups = this.db.prepare(`SELECT bound, COUNT(*) AS n, SUM(registration = 'registered') AS minted, MAX(${key}) AS newest, MAX(created_time) AS time FROM rm_identities WHERE ${not}${one} GROUP BY bound`).all(...args) as { bound: Address; n: number; minted: number; newest: number; time: number | null }[];
+    const standards = this.db.prepare(`SELECT bound, standard, COUNT(*) AS n, MIN(${key}) AS first FROM rm_identities WHERE ${not}${one} GROUP BY bound, standard`).all(...args) as { bound: Address; standard: number; n: number; first: number }[];
+    const most = new Map<Address, { standard: number; n: number; first: number }>();
+    for (const s of standards) {
+      const best = most.get(s.bound);
+      if (!best || s.n > best.n || (s.n === best.n && s.first < best.first)) most.set(s.bound, s);
+    }
+    return groups.map((g) => ({
+      address: g.bound, identities: g.n, registered: g.minted, time: g.time,
+      latest: { blockNumber: BigInt(Math.floor(g.newest / 1_000_000)), logIndex: g.newest % 1_000_000 },
+      standard: most.get(g.bound)!.standard,
+    }));
+  }
+
+  /** A collection's identities, newest first: `take` UBIDs after the first `skip`. */
+  newestOf(bound: string, exclude: number[], take: number, skip: number): Hex[] {
+    const not = exclude.length ? ` AND standard NOT IN (${exclude.map(() => "?").join(",")})` : "";
+    return (this.db.prepare(`SELECT ubid FROM rm_identities WHERE bound = ?${not} ORDER BY created_block DESC, created_index DESC LIMIT ? OFFSET ?`).all(bound, ...exclude, take, skip) as { ubid: Hex }[]).map((r) => r.ubid);
+  }
+
+  /**
+   * The first `take` addresses starting with a 0x prefix that an identity is bound to, held by,
+   * or names as its wallet - in the order identities came to be, and within one, in that order.
+   */
+  addressesStarting(prefix: string, take: number): Address[] {
+    this.flush();
+    const end = `${prefix}g`;
+    const key = "created_block * 1000000 + created_index";
+    return (this.db.prepare(
+      `SELECT a FROM (
+         SELECT bound AS a, ${key} AS k, 0 AS r FROM rm_identities WHERE bound >= ? AND bound < ?
+         UNION ALL SELECT holder, ${key}, 1 FROM rm_identities WHERE holder >= ? AND holder < ?
+         UNION ALL SELECT wallet, ${key}, 2 FROM rm_identities WHERE wallet >= ? AND wallet < ?
+       ) GROUP BY a ORDER BY MIN(k * 10 + r) LIMIT ?`,
+    ).all(prefix, end, prefix, end, prefix, end, take) as { a: Address }[]).map((r) => r.a);
+  }
+
+  /** Every identity's UBID, oldest first. */
+  ubids(): Hex[] {
+    this.flush();
+    return (this.db.prepare("SELECT ubid FROM rm_identities ORDER BY created_block, created_index").all() as { ubid: Hex }[]).map((r) => r.ubid);
+  }
+
+  /** How many identities match, without their rows. */
+  count(filter: IdentityFilter): number {
+    return this.select(filter, "newest", 0).total;
+  }
+
+  /** The ids of `take` statements that match, newest first, after the first `skip`, and how many match in all. */
+  statements(filter: StatementFilter, take: number, skip = 0): { refs: StatementRef[]; total: number } {
+    this.flush();
+    const where: string[] = [];
+    const args: (string | number)[] = [];
+    const add = (sql: string, ...values: (string | number)[]) => {
+      where.push(sql);
+      args.push(...values);
+    };
+    if (filter.types) add(`type IN (${filter.types.map(() => "?").join(",") || "NULL"})`, ...filter.types);
+    if (filter.standards) add(`standard IN (${filter.standards.map(() => "?").join(",") || "NULL"})`, ...filter.standards);
+    if (filter.attester) add("attester = ?", filter.attester);
+    if (filter.ubid) add("ubid = ?", filter.ubid);
+    if (filter.resolution === "resolved") add("standard IS NOT NULL");
+    if (filter.resolution === "unresolved") add("standard IS NULL");
+    const when = filter.byFirst ? "(SELECT MIN(x.time) FROM rm_attestations x WHERE x.ubid = rm_attestations.ubid)" : "time";
+    if (filter.from != null) add(`${when} >= ?`, filter.from);
+    if (filter.to != null) add(`${when} < ?`, filter.to);
+    const cond = where.length ? `WHERE ${where.join(" AND ")}` : "";
+    const total = where.length ? (this.db.prepare(`SELECT COUNT(*) AS n FROM rm_attestations ${cond}`).get(...args) as { n: number }).n : this.statementTotal();
+    const rows = take > 0 ? this.db.prepare(`SELECT attestation_id, time FROM rm_attestations ${cond} ORDER BY block DESC, log_index DESC LIMIT ? OFFSET ?`).all(...args, take, skip) as { attestation_id: Hex; time: number }[] : [];
+    return { refs: rows.map((r) => ({ attestationId: r.attestation_id, time: r.time })), total };
+  }
+}
+
+export class ReadModel extends Tables {
   /** Rows whose block time isn't known. While there are any, lists across chains can't be ordered from the table. */
   private undated = 0;
   private cursor = "";
   private generation = -1;
 
   constructor(
-    private readonly db: DatabaseSync,
+    db: DatabaseSync,
     private readonly store: ProjectionStore,
     private readonly holderOf: (id: IdentityState) => Address | null,
     private readonly timeOf: (order: OrderKey) => number | null,
-    /** An identity's names, lowercased (ViewCache.searchText). */
-    private readonly textOf: (id: IdentityState) => string,
+    /** What an identity is called: its names for a search, and the one a list shows (ViewReader). */
+    private readonly names: { searchText(id: IdentityState): string; listName(id: IdentityState): string },
     /** What says which log this is: its event count and checkpoint. */
     private readonly logStamp: () => string,
     private readonly log: (line: string) => void = () => {},
   ) {
+    super(db);
     const version = (() => {
       try {
         return (db.prepare("SELECT value FROM rm_meta WHERE key = 'schema'").get() as { value: string } | undefined)?.value;
@@ -186,7 +388,7 @@ export class ReadModel {
       CREATE TABLE IF NOT EXISTS rm_identities (
         ubid TEXT PRIMARY KEY, created_block INTEGER NOT NULL, created_index INTEGER NOT NULL, created_time INTEGER,
         standard INTEGER NOT NULL, registration TEXT NOT NULL, claimed INTEGER NOT NULL, bound TEXT NOT NULL, token_id TEXT NOT NULL,
-        holder TEXT, wallet TEXT, stars INTEGER NOT NULL, text TEXT NOT NULL, agent_ids TEXT NOT NULL, state TEXT NOT NULL
+        holder TEXT, wallet TEXT, stars INTEGER NOT NULL, text TEXT NOT NULL, agent_ids TEXT NOT NULL, state TEXT NOT NULL, name TEXT NOT NULL, claimed_time INTEGER
       ) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS rm_attestations (
         attestation_id TEXT PRIMARY KEY, block INTEGER NOT NULL, log_index INTEGER NOT NULL, time INTEGER,
@@ -244,13 +446,25 @@ export class ReadModel {
     this.countUndated();
   }
 
-  /** Whether lists can be ordered from the table: built, and every row dated. */
-  get usable(): boolean {
+  /** Whether lists can be ordered from the tables: built, and every row dated. */
+  override get usable(): boolean {
     return this.undated === 0;
   }
 
+  protected override changes(): number {
+    return this.version;
+  }
+
+  protected override identityTotal(): number {
+    return this.store.identities.size;
+  }
+
+  protected override statementTotal(): number {
+    return this.store.attestations.size;
+  }
+
   /** Write the rows of whatever events have touched since the last call. Before any query reads. */
-  flush(): void {
+  override flush(): void {
     // The store was emptied and folded again (a reorg): the table is the old store's.
     if (this.generation !== this.store.generation) return this.ready(true);
     const touched = this.store.drainTouched();
@@ -305,55 +519,8 @@ export class ReadModel {
         if (id) ids.push(id);
       }
     }
-    const set = this.db.prepare("UPDATE rm_identities SET text = ? WHERE ubid = ?");
-    for (const id of ids) set.run(this.textOf(id), id.ubid);
-  }
-
-  /**
-   * The UBIDs of `take` rows that match, in order, after the first `skip`, and how many match in all.
-   * `newest`: newest first. `stars`: the most starred first, then newest. `tokenId`: lowest id, then newest.
-   * One chain skips in the query; several chains each give their first `offset + limit` to be merged.
-   */
-  select(filter: IdentityFilter, order: IdentityOrder, take: number, skip = 0): { refs: IdentityRef[]; total: number } {
-    this.flush();
-    const where: string[] = [];
-    const args: (string | number)[] = [];
-    const add = (sql: string, ...values: (string | number)[]) => {
-      where.push(sql);
-      args.push(...values);
-    };
-    if (filter.standards) add(`standard IN (${filter.standards.map(() => "?").join(",") || "NULL"})`, ...filter.standards);
-    if (filter.registrations) {
-      const kinds = filter.registrations.filter((r) => r !== "claimed");
-      const any = [kinds.length ? `registration IN (${kinds.map(() => "?").join(",")})` : null, filter.registrations.includes("claimed") ? "claimed = 1" : null].filter(Boolean);
-      add(any.length ? `(${any.join(" OR ")})` : "0", ...kinds);
-    }
-    if (filter.bound) add("bound = ?", filter.bound);
-    if (filter.holder) add("holder = ? AND bound <> ?", filter.holder, filter.holder);
-    if (filter.wallet) add("wallet = ?", filter.wallet);
-    if (filter.not) add("ubid <> ?", filter.not);
-    if (filter.tokenId !== undefined) add("token_id = ?", tokenKey(filter.tokenId));
-    if (filter.from != null) add("created_time >= ?", filter.from);
-    if (filter.to != null) add("created_time < ?", filter.to);
-    if (filter.q) {
-      const q = filter.q;
-      const numeric = /^#?\d+$/.test(q) ? q.replace(/^#/, "") : null;
-      if (numeric !== null) {
-        // The number as it is written is the number, or it is nobody's ("007" is not token 7).
-        if (BigInt(numeric).toString() === numeric) add("(token_id = ? OR instr(agent_ids, ?) > 0)", tokenKey(BigInt(numeric)), ` ${numeric} `);
-        else add("0");
-      } else if (/^0x[0-9a-f]{1,64}$/.test(q)) {
-        // A prefix, as a range: everything from q up to q followed by a letter past f.
-        const end = `${q}g`;
-        add("((ubid >= ? AND ubid < ?) OR (bound >= ? AND bound < ?) OR (wallet >= ? AND wallet < ?) OR (holder >= ? AND holder < ?))", q, end, q, end, q, end, q, end);
-      } else add("instr(text, ?) > 0", q);
-    }
-    const cond = where.length ? `WHERE ${where.join(" AND ")}` : "";
-    const by = order === "stars" ? "stars DESC, " : order === "tokenId" ? "token_id ASC, " : "";
-    // Unfiltered, the count is the registry's size: no need to walk the table for it.
-    const total = where.length ? (this.db.prepare(`SELECT COUNT(*) AS n FROM rm_identities ${cond}`).get(...args) as { n: number }).n : this.store.identities.size;
-    const rows = this.db.prepare(`SELECT ubid, created_time, stars, token_id FROM rm_identities ${cond} ORDER BY ${by}created_block DESC, created_index DESC LIMIT ? OFFSET ?`).all(...args, take, skip) as { ubid: Hex; created_time: number; stars: number; token_id: string }[];
-    return { refs: rows.map((r) => ({ ubid: r.ubid, time: r.created_time, stars: r.stars, token: r.token_id })), total };
+    const set = this.db.prepare("UPDATE rm_identities SET text = ?, name = ? WHERE ubid = ?");
+    for (const id of ids) set.run(this.names.searchText(id), this.names.listName(id), id.ubid);
   }
 
   /**
@@ -394,80 +561,8 @@ export class ReadModel {
     return wrong.length + gone.length;
   }
 
-  /**
-   * The contracts identities are bound to, each with what a list of collections says and orders
-   * by: how many identities, how many minted, the newest one, and the standard most are bound
-   * under (the earliest-seen of them on a tie). `exclude` are the standards that aren't
-   * collections; `bound` asks about one contract.
-   */
-  collections(exclude: number[], bound?: string): CollectionRef[] {
-    this.flush();
-    // Every collection's line changes only when an identity's row does, so between two events
-    // the whole list is the one before.
-    const key = `${this.version}:${exclude.join(",")}`;
-    if (!bound && this.grouped?.key === key) return this.grouped.rows;
-    const rows = this.group(exclude, bound);
-    if (!bound) this.grouped = { key, rows };
-    return rows;
-  }
-
-  private grouped: { key: string; rows: CollectionRef[] } | null = null;
   /** Goes up whenever identity rows are written: what a kept answer was counted from. */
   private version = 0;
-
-  private group(exclude: number[], bound?: string): CollectionRef[] {
-    const not = exclude.length ? `standard NOT IN (${exclude.map(() => "?").join(",")})` : "1";
-    const one = bound ? " AND bound = ?" : "";
-    const args = bound ? [...exclude, bound] : exclude;
-    // (block, index) as one number, so MAX and MIN pick a row's pair together. An index is under a million.
-    const key = "created_block * 1000000 + created_index";
-    const groups = this.db.prepare(`SELECT bound, COUNT(*) AS n, SUM(registration = 'registered') AS minted, MAX(${key}) AS newest, MAX(created_time) AS time FROM rm_identities WHERE ${not}${one} GROUP BY bound`).all(...args) as { bound: Address; n: number; minted: number; newest: number; time: number | null }[];
-    const standards = this.db.prepare(`SELECT bound, standard, COUNT(*) AS n, MIN(${key}) AS first FROM rm_identities WHERE ${not}${one} GROUP BY bound, standard`).all(...args) as { bound: Address; standard: number; n: number; first: number }[];
-    const most = new Map<Address, { standard: number; n: number; first: number }>();
-    for (const s of standards) {
-      const best = most.get(s.bound);
-      if (!best || s.n > best.n || (s.n === best.n && s.first < best.first)) most.set(s.bound, s);
-    }
-    return groups.map((g) => ({
-      address: g.bound, identities: g.n, registered: g.minted, time: g.time,
-      latest: { blockNumber: BigInt(Math.floor(g.newest / 1_000_000)), logIndex: g.newest % 1_000_000 },
-      standard: most.get(g.bound)!.standard,
-    }));
-  }
-
-  /** A collection's identities, newest first: `take` UBIDs after the first `skip`. */
-  newestOf(bound: string, exclude: number[], take: number, skip: number): Hex[] {
-    const not = exclude.length ? ` AND standard NOT IN (${exclude.map(() => "?").join(",")})` : "";
-    return (this.db.prepare(`SELECT ubid FROM rm_identities WHERE bound = ?${not} ORDER BY created_block DESC, created_index DESC LIMIT ? OFFSET ?`).all(bound, ...exclude, take, skip) as { ubid: Hex }[]).map((r) => r.ubid);
-  }
-
-  /** How many identities match, without their rows. */
-  count(filter: IdentityFilter): number {
-    return this.select(filter, "newest", 0).total;
-  }
-
-  /** The ids of `take` statements that match, newest first, after the first `skip`, and how many match in all. */
-  statements(filter: StatementFilter, take: number, skip = 0): { refs: StatementRef[]; total: number } {
-    this.flush();
-    const where: string[] = [];
-    const args: (string | number)[] = [];
-    const add = (sql: string, ...values: (string | number)[]) => {
-      where.push(sql);
-      args.push(...values);
-    };
-    if (filter.types) add(`type IN (${filter.types.map(() => "?").join(",") || "NULL"})`, ...filter.types);
-    if (filter.standards) add(`standard IN (${filter.standards.map(() => "?").join(",") || "NULL"})`, ...filter.standards);
-    if (filter.attester) add("attester = ?", filter.attester);
-    if (filter.ubid) add("ubid = ?", filter.ubid);
-    if (filter.resolution === "resolved") add("standard IS NOT NULL");
-    if (filter.resolution === "unresolved") add("standard IS NULL");
-    if (filter.from != null) add("time >= ?", filter.from);
-    if (filter.to != null) add("time < ?", filter.to);
-    const cond = where.length ? `WHERE ${where.join(" AND ")}` : "";
-    const total = where.length ? (this.db.prepare(`SELECT COUNT(*) AS n FROM rm_attestations ${cond}`).get(...args) as { n: number }).n : this.store.attestations.size;
-    const rows = take > 0 ? this.db.prepare(`SELECT attestation_id, time FROM rm_attestations ${cond} ORDER BY block DESC, log_index DESC LIMIT ? OFFSET ?`).all(...args, take, skip) as { attestation_id: Hex; time: number }[] : [];
-    return { refs: rows.map((r) => ({ attestationId: r.attestation_id, time: r.time })), total };
-  }
 
   private statementCursor = "";
   /** As `reconcile`, for the statements. */
@@ -539,11 +634,19 @@ export class ReadModel {
       token_id: tokenKey(id.tokenId),
       holder: this.holderOf(id),
       wallet: id.agentWallet,
-      text: this.textOf(id),
+      text: this.names.searchText(id),
       agent_ids: id.agentIds.length ? ` ${id.agentIds.join(" ")} ` : "",
       state: encode(id),
+      name: this.names.listName(id),
+      claimed_time: this.claimedAt(id),
       stars: stars ? stars.get(id.ubid) ?? 0 : this.store.reputation(id.ubid).stars,
     };
+  }
+
+  /** When the first counterfactual registration was applied to an identity: what "claimed in this window" goes by. */
+  private claimedAt(id: IdentityState): number | null {
+    const first = this.store.history.get(id.ubid)?.find((h) => h.eventName === "CounterfactualAgentRegistered" && h.outcome === "applied")?.order;
+    return first ? this.timeOf(first) : null;
   }
 
   private put(ids: IdentityState[], stars?: Map<Hex, number>): void {

@@ -151,8 +151,8 @@ function attestations(scope: Scope[]): string {
 }
 
 function home(scope: Scope[]): string {
-  const ids = scope.reduce((n, c) => n + c.store.identities.size, 0);
-  const statements = scope.reduce((n, c) => n + c.store.attestations.size, 0);
+  const ids = scope.reduce((n, c) => n + c.store.counts().identities, 0);
+  const statements = scope.reduce((n, c) => n + c.store.counts().attestations, 0);
   return page(
     `<h1>Adapterscan</h1><p>Profiles and reviews for AI agents. The wallets agents do business with get a lookup: who operates this, and are they any good?</p>` +
       `<p>${plural(ids, "profile")} and ${plural(statements, "statement")} on ${chainList(scope)}.</p>` +

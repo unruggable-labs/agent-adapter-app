@@ -47,30 +47,9 @@ export interface ApiResponse {
   type?: string;
 }
 
-/**
- * The two figures of an overview that mean walking every identity, kept until the registry they
- * were counted from changes. The overview is asked by every open tab every few seconds, and
- * between two events - most of the time - the answer is the one before.
- */
-const counted = new WeakMap<object, { key: string; projects: number; registered: number }>();
-function countsOf(c: ApiChain): { projects: number; registered: number } {
-  // Identities only come to be and agents are only minted, so these three say whether anything counted has changed.
-  const key = `${c.store.generation}:${c.store.identities.size}:${c.store.agents.size}`;
-  const had = counted.get(c.store);
-  if (had?.key === key) return had;
-  const bound = new Set<string>();
-  let registered = 0;
-  for (const i of c.store.identities.values()) {
-    bound.add(i.boundAddress);
-    if (i.agentIds.length > 0) registered++;
-  }
-  const fresh = { key, projects: bound.size, registered };
-  counted.set(c.store, fresh);
-  return fresh;
-}
-
 function chainOverview(c: ApiChain) {
-  const counts = countsOf(c);
+  const counts = c.store.registryCounts();
+  const n = c.store.counts();
   return {
     chain: c.slug,
     label: c.label,
@@ -78,15 +57,15 @@ function chainOverview(c: ApiChain) {
     adapter: c.adapter,
     /** Where the adapter went to v0.0.17, when the indexed history starts before it; null otherwise. */
     upgradeBlock: c.store.upgradeBlock,
-    identities: c.store.identities.size,
-    agents: c.store.agents.size,
+    identities: n.identities,
+    agents: n.agents,
     /** Distinct collections and contracts identities are bound to - one collection with a hundred agents counts once. */
     projects: counts.projects,
     /** Identities with an ERC-8004 agent minted; the rest are counterfactual claims. */
     registered: counts.registered,
-    attestations: c.store.attestations.size,
-    dropped: c.store.dropped.length,
-    inertRevocations: c.store.inertRevocations.length,
+    attestations: n.attestations,
+    dropped: n.dropped,
+    inertRevocations: n.inertRevocations,
     ...c.status(),
   };
 }
@@ -163,10 +142,10 @@ export async function handleApi(all: ApiChain[], subpath: string): Promise<ApiRe
     // The audit trail: every event that touched this identity, in log order, dropped and
     // inert ones included. Empty for a UBID nothing has touched.
     const key = arg.toLowerCase() as Hex;
-    const c = chains.find((x) => x.store.history.has(key));
+    const c = chains.find((x) => x.store.historyOf(key).length > 0);
     // In log order, as it always was. The newest `limit` of them (1,000 unless asked for fewer),
     // and `offset` steps back from the newest, for a record with a longer trail than that.
-    const all = c?.store.history.get(key) ?? [];
+    const all = c?.store.historyOf(key) ?? [];
     const limit = Math.min(HISTORY_MAX, Math.max(1, Number.parseInt(params.get("limit") ?? "", 10) || HISTORY_MAX));
     const end = Math.max(0, all.length - Math.max(0, Number.parseInt(params.get("offset") ?? "", 10) || 0));
     return { status: 200, body: toJson(all.slice(Math.max(0, end - limit), end).map((h) => ({ ...h, order: { ...h.order, timestamp: c!.timeOf(h.order) } }))) };

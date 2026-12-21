@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { Address, Hex } from "viem";
+import type { Standard } from "./ubid.js";
 import { decode } from "./codec.js";
 import { StoreView, type AgentState, type AttestationRecord, type HistoryEntry, type IdentityState, type WalletDesignation } from "./projection.js";
 
@@ -51,6 +52,29 @@ export class SqlStore extends StoreView {
   agent(agentId: bigint): AgentState | undefined {
     const row = this.db.prepare("SELECT state FROM rm_agents WHERE agent_id = ?").get(agentId.toString()) as { state: string } | undefined;
     return row ? decode<AgentState>(row.state) : undefined;
+  }
+
+  identityRefs(): Iterable<{ ubid: Hex; boundAddress: Address; standard: Standard }> {
+    return this.db.prepare("SELECT ubid, bound AS boundAddress, standard FROM rm_identities ORDER BY created_block, created_index").all() as { ubid: Hex; boundAddress: Address; standard: Standard }[];
+  }
+
+  identitiesBoundTo(address: Address): IdentityState[] {
+    return (this.db.prepare("SELECT state FROM rm_identities WHERE bound = ? ORDER BY created_block, created_index").all(address) as { state: string }[]).map((r) => decode<IdentityState>(r.state));
+  }
+
+  starCounts(bound?: Address): Map<Hex, number> {
+    const rows = (bound
+      ? this.db.prepare("SELECT ubid, stars FROM rm_identities WHERE bound = ? AND stars > 0").all(bound)
+      : this.db.prepare("SELECT ubid, stars FROM rm_identities WHERE stars > 0").all()) as { ubid: Hex; stars: number }[];
+    return new Map(rows.map((r) => [r.ubid, r.stars]));
+  }
+
+  attestedUbids(): Set<Hex> {
+    return new Set((this.db.prepare("SELECT DISTINCT ubid FROM rm_attestations").all() as { ubid: Hex }[]).map((r) => r.ubid));
+  }
+
+  registryCounts(): { projects: number; registered: number } {
+    return this.db.prepare("SELECT COUNT(DISTINCT bound) AS projects, COALESCE(SUM(registration = 'registered'), 0) AS registered FROM rm_identities").get() as { projects: number; registered: number };
   }
 
   /** How many of each there are: the figures an overview gives. */

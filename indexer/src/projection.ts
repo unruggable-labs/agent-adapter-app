@@ -144,6 +144,22 @@ export abstract class StoreView {
   abstract designation(address: Address): WalletDesignation | null;
   /** An ERC-8004 agent as the registry's events left it. */
   abstract agent(agentId: bigint): AgentState | undefined;
+  /** One statement by its id. */
+  abstract attestation(id: Hex): AttestationRecord | undefined;
+  /** Every event that touched a UBID, in log order; empty for one nothing has touched. */
+  abstract historyOf(ubid: Hex): readonly HistoryEntry[];
+  /** Every identity's UBID, what it is bound to and under which standard, in the order they came to be. */
+  abstract identityRefs(): Iterable<{ ubid: Hex; boundAddress: Address; standard: Standard }>;
+  /** The UBIDs anything has been said about. */
+  abstract attestedUbids(): Set<Hex>;
+  /** The identities bound to one contract or address, in the order they came to be. */
+  abstract identitiesBoundTo(address: Address): IdentityState[];
+  /** Star counts by UBID, the rule `reputation` uses: for every identity, or for those bound to one address. */
+  abstract starCounts(bound?: Address): Map<Hex, number>;
+  /** How many distinct contracts and addresses identities are bound to, and how many identities have an agent minted. */
+  abstract registryCounts(): { projects: number; registered: number };
+  /** How many of each there are: the figures an overview gives. */
+  abstract counts(): { identities: number; attestations: number; agents: number; dropped: number; inertRevocations: number };
 
   /** Did the older implementation emit this? See upgradeBlock. */
   isLegacy(order: OrderKey): boolean {
@@ -346,6 +362,47 @@ export class ProjectionStore extends StoreView {
 
   agent(agentId: bigint): AgentState | undefined {
     return this.agents.get(agentId);
+  }
+
+  attestation(id: Hex): AttestationRecord | undefined {
+    return this.attestations.get(id);
+  }
+
+  historyOf(ubid: Hex): readonly HistoryEntry[] {
+    return this.history.get(ubid) ?? [];
+  }
+
+  identityRefs(): Iterable<IdentityState> {
+    return this.identities.values();
+  }
+
+  identitiesBoundTo(address: Address): IdentityState[] {
+    return [...this.identities.values()].filter((i) => i.boundAddress === address);
+  }
+
+  attestedUbids(): Set<Hex> {
+    return new Set(this.attestationsByUbid.keys());
+  }
+
+  /** Kept until the registry they were counted from changes: an overview is asked for every few seconds by every open tab. */
+  private counted: { key: string; projects: number; registered: number } | null = null;
+  registryCounts(): { projects: number; registered: number } {
+    // Identities only come to be and agents are only minted, so these say whether anything counted has changed.
+    const key = `${this.generation}:${this.identities.size}:${this.agents.size}`;
+    if (this.counted?.key !== key) {
+      const bound = new Set<string>();
+      let registered = 0;
+      for (const i of this.identities.values()) {
+        bound.add(i.boundAddress);
+        if (i.agentIds.length > 0) registered++;
+      }
+      this.counted = { key, projects: bound.size, registered };
+    }
+    return this.counted;
+  }
+
+  counts() {
+    return { identities: this.identities.size, attestations: this.attestations.size, agents: this.agents.size, dropped: this.dropped.length, inertRevocations: this.inertRevocations.length };
   }
 
   /** How many times the store has been emptied (reset): a table built from it before then is not this store's. */

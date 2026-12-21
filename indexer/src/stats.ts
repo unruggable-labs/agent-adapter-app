@@ -1,9 +1,9 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { Address, Hex } from "viem";
 import { shownPicture } from "./pictures.js";
-import type { ProjectionStore } from "./projection.js";
+import type { StoreView } from "./projection.js";
 import { ATTESTATION_TYPE_NAMES, STANDARD_NAMES } from "./ubid.js";
-import type { ViewCache } from "./views.js";
+import type { ViewReader } from "./views.js";
 
 /**
  * How used is the adapter: counts over the event log, by time. Every answer is a window of time
@@ -181,7 +181,7 @@ export interface Figure {
 }
 
 /** The tiles: each metric over the window and over the window before it, plus the all-time totals. */
-export function overview(db: DatabaseSync, store: ProjectionStore, window: Window) {
+export function overview(db: DatabaseSync, store: StoreView, window: Window) {
   const len = window.to - window.from;
   const prior: Window = { from: window.from - len, to: window.from };
   const count = (metric: Metric, w: Window): number => {
@@ -200,10 +200,10 @@ export function overview(db: DatabaseSync, store: ProjectionStore, window: Windo
     to: window.to,
     figures,
     totals: {
-      identities: store.identities.size,
-      registered: [...store.identities.values()].filter((i) => i.agentIds.length > 0).length,
-      projects: new Set([...store.identities.values()].map((i) => i.boundAddress)).size,
-      attestations: store.attestations.size,
+      identities: store.counts().identities,
+      registered: store.registryCounts().registered,
+      projects: store.registryCounts().projects,
+      attestations: store.counts().attestations,
       events: (db.prepare("SELECT COUNT(*) AS n FROM events").get() as { n: number }).n,
       firstEvent: span.first,
       lastEvent: span.last,
@@ -250,7 +250,7 @@ export interface ProjectsQuery {
  * Reputation is folded only for identities that have statements, so a registry of thousands of
  * quiet identities costs nothing here.
  */
-export function projects(db: DatabaseSync, store: ProjectionStore, views: ViewCache, q: ProjectsQuery): { items: ProjectRow[]; total: number; offset: number; limit: number } {
+export function projects(db: DatabaseSync, store: StoreView, views: ViewReader, q: ProjectsQuery): { items: ProjectRow[]; total: number; offset: number; limit: number } {
   const counts = db
     .prepare(
       `SELECT e.bound_address AS address, COUNT(DISTINCT e.ubid) AS identities, MIN(b.timestamp) AS first_seen, MAX(b.timestamp) AS last_event
@@ -271,20 +271,20 @@ export function projects(db: DatabaseSync, store: ProjectionStore, views: ViewCa
 
   // From the store: standards, and reputation for the identities that have any statement.
   const byProject = new Map<Address, { standards: Set<string>; ubids: Hex[]; sample: Hex }>();
-  for (const id of store.identities.values()) {
+  for (const id of store.identityRefs()) {
     const p = byProject.get(id.boundAddress) ?? { standards: new Set<string>(), ubids: [], sample: id.ubid };
     p.standards.add(STANDARD_NAMES[id.standard]);
     p.ubids.push(id.ubid);
     byProject.set(id.boundAddress, p);
   }
-  const attested = new Set([...store.attestations.values()].map((a) => a.ubid));
+  const attested = store.attestedUbids();
 
   let rows: ProjectRow[] = counts.map((c) => {
     const p = byProject.get(c.address);
     // Name, picture and trust base are per address, so any identity of the project whose chain
     // facts the worker has read will do - right after a boot that is the newest, not the oldest.
     const read = p?.ubids.find((u) => views.advisoryOf(u) !== null) ?? p?.sample;
-    const sample = read ? store.identities.get(read) : undefined;
+    const sample = read ? store.identity(read) : undefined;
     const summary = sample ? views.summary(sample) : null;
     const advisory = sample ? views.advisoryOf(sample.ubid) : null;
     let ratingSum = 0;

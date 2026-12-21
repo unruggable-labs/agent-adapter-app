@@ -101,6 +101,13 @@ export class ViewReader {
     readonly advisories: AdvisoryRead,
   ) {}
 
+  /** Where a request to read a card again goes when this isn't the worker: set by whoever can reach it. */
+  cardRequested: ((id: IdentityState) => void) | null = null;
+  /** Ask for an identity's card to be read again. A request reads nothing itself; the worker does. */
+  requestCardRefresh(id: IdentityState): void {
+    if (this.cardOutdated(id)) this.cardRequested?.(id);
+  }
+
   /** Who holds the controller right now, as far as the worker has read. ACCOUNT needs no read: the address is its own holder. */
   holder(id: IdentityState): Address | null {
     return this.advisories.holder(id.ubid)?.holder ?? (id.standard === Standard.ACCOUNT ? id.boundAddress : null);
@@ -175,6 +182,12 @@ export class ViewReader {
     const c = this.advisories.contract(id.boundAddress);
     const card = this.cardOf(id);
     return { ...labelsFrom(c?.name ?? null, id, card?.agentName, card?.source === "token" ? card.name : null), holder: this.holder(id), card };
+  }
+
+  /** What a record is called in a list, as the app shows it: the agent's name, else the token's label. */
+  listName(id: IdentityState): string {
+    const s = this.summary(id);
+    return s.agentName ?? s.subjectLabel ?? "";
   }
 
   /** What a text search matches an identity on: its names, lowercased (queries.ts matchesText, readmodel.ts). */
@@ -314,7 +327,7 @@ export class ViewCache extends ViewReader {
   }
 
   /** Enqueue only; API requests still perform no RPC or metadata reads. */
-  requestCardRefresh(id: IdentityState): void {
+  override requestCardRefresh(id: IdentityState): void {
     if (this.requestable(id) && this.requestedCards.size < 100 && !this.inflight.has(id.ubid) && this.cardDue(id, Date.now())) this.requestedCards.add(id.ubid);
   }
 
