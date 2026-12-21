@@ -532,6 +532,25 @@ describe("identity views", () => {
     expect(restarted.rereadAllHolders("2027-01-05")).toBe(150);
   });
 
+  it("asks again, ten at a time, for the holders a call of a hundred didn't answer", async () => {
+    const store = new ProjectionStore(CHAIN, ADAPTER);
+    for (let token = 1; token <= 30; token++) store.apply(registered(token, BigInt(token)));
+    const { client } = fakeChain(true);
+    const sizes: number[] = [];
+    // A contract whose ownerOf is dear: more than ten in one call and the node answers none of them.
+    (client as unknown as { multicall: (a: { contracts: unknown[] }) => Promise<unknown> }).multicall = async ({ contracts }) => {
+      sizes.push(contracts.length);
+      return contracts.map(() => (contracts.length > 10 ? { status: "failure", error: new HttpRequestError({ url: "https://rpc.example", details: "out of gas" }) } : { status: "success", result: ALICE }));
+    };
+    const views = new ViewCache(store, client, { eventOnly: true, tickMs: 5, gapMs: 0, retryMs: 60_000 });
+    views.start();
+    try {
+      for (let i = 0; i < 200 && views.read < 30; i++) await new Promise((resolve) => setTimeout(resolve, 5));
+      expect(views.read).toBe(30);
+      expect(sizes).toEqual([30, 10, 10, 10]); // no two-minute wait between them
+    } finally { views.stop(); }
+  });
+
   it("preserves the holder when an individual multicall result fails without a contract answer", async () => {
     const store = new ProjectionStore(CHAIN, ADAPTER);
     store.apply(registered(1));

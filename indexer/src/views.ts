@@ -83,6 +83,8 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const FALLBACK_CONCURRENCY = 5;
 /** Holders in one Multicall3 call on the holder-only lane: one request, whatever the batch of full reads is. */
 const HOLDERS_PER_CALL = 100;
+/** And for the records a full call didn't answer for. */
+const HEAVY_PER_CALL = 10;
 
 const firstLine = (e: unknown) => (e instanceof Error ? e.message.split("\n")[0] : String(e));
 
@@ -576,6 +578,12 @@ export class ViewCache {
   private unheldSize = -1;
   private readingHolders = false;
   private rereadLeft = -1;
+  /**
+   * Records a call of a hundred didn't answer for. Some contracts' ownerOf is dear (it walks a
+   * list), and a hundred of them in one call runs out of gas where ten don't: 57 records of one
+   * Ethereum collection went unanswered every two minutes until these were asked for apart.
+   */
+  private heavy = new Set<Hex>();
   private readHoldersOnly() {
     if (!this.multicall || this.readingHolders) return;
     if (this.opts.eventOnly && this.unheldSize !== this.store.identities.size) {
@@ -587,19 +595,25 @@ export class ViewCache {
     const now = Date.now();
     const ids: IdentityState[] = [];
     const taken = new Set<Hex>();
-    const take = (list: Set<Hex>, wanted: (ubid: Hex) => boolean) => {
+    const take = (list: Set<Hex>, wanted: (ubid: Hex) => boolean, heavy: boolean) => {
       for (const ubid of list) {
-        if (ids.length >= HOLDERS_PER_CALL) return;
+        if (ids.length >= (heavy ? HEAVY_PER_CALL : HOLDERS_PER_CALL)) return;
         const id = this.store.identities.get(ubid);
-        if (!id || !wanted(ubid)) list.delete(ubid);
-        else if (!taken.has(ubid) && !this.inflight.has(ubid) && !this.backingOff(ubid, now)) {
+        if (!id || !wanted(ubid)) {
+          list.delete(ubid);
+          this.heavy.delete(ubid);
+        } else if (this.heavy.has(ubid) === heavy && !taken.has(ubid) && !this.inflight.has(ubid) && !this.backingOff(ubid, now)) {
           ids.push(id);
           taken.add(ubid);
         }
       }
     };
-    take(this.unheld, (ubid) => !this.advisories.holder(ubid));
-    take(reread, () => true);
+    // The ones a full call answered for first; then, in a call of their own, a few of the ones it didn't.
+    for (const heavy of [false, true]) {
+      if (ids.length) break;
+      take(this.unheld, (ubid) => !this.advisories.holder(ubid), heavy);
+      take(reread, () => true, heavy);
+    }
     if (ids.length === 0) return;
     this.readingHolders = true;
     for (const id of ids) this.inflight.add(id.ubid);
@@ -610,7 +624,9 @@ export class ViewCache {
           if (holders.has(id.ubid)) {
             this.unheld.delete(id.ubid);
             reread.delete(id.ubid);
-          } else this.retryAt.set(id.ubid, Date.now() + this.opts.retryMs); // the RPC didn't answer: later
+            this.heavy.delete(id.ubid);
+          } else if (!this.heavy.has(id.ubid)) this.heavy.add(id.ubid); // not answered in a full call: next in a small one, at once
+          else this.retryAt.set(id.ubid, Date.now() + this.opts.retryMs); // nor in a small one: the RPC, so later
         }
         if (this.rereadLeft > 0 && reread.size === 0) this.opts.log("Holders: every record's holder has been read again");
         this.rereadLeft = reread.size;
