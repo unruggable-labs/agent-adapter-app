@@ -352,7 +352,7 @@ function qs(params: object): string {
 
 // ---- stats (see indexer/src/stats.ts)
 export type StatsBucket = "day" | "week" | "month";
-export type StatsMetric = "identities" | "registrations" | "claims" | "attestations" | "revocations" | "attesters" | "wallets" | "active" | "references";
+export type StatsMetric = "identities" | "registrations" | "claims" | "attestations" | "revocations" | "attesters" | "wallets" | "active" | "references" | "projects" | "users" | "activeUsers";
 export interface StatsFigure {
   value: number;
   prior: number;
@@ -362,7 +362,7 @@ export interface StatsOverview {
   indexed?: { state: string; syncedTo: string | null; head: string | null; lastSyncAt: number | null };
   from: number;
   to: number;
-  figures: Record<StatsMetric | "projects", StatsFigure>;
+  figures: Record<Exclude<StatsMetric, "users" | "activeUsers"> | "projects", StatsFigure>;
   totals: { identities: number; registered: number; projects: number; attestations: number; events: number; firstEvent: number | null; lastEvent: number | null; blocksWithoutTimestamp: number };
 }
 export interface StatsPoint {

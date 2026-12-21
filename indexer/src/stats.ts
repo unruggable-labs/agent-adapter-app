@@ -16,8 +16,8 @@ import type { ViewReader } from "./views.js";
 export type Bucket = "day" | "week" | "month";
 export const BUCKETS: Bucket[] = ["day", "week", "month"];
 
-export type Metric = "identities" | "registrations" | "claims" | "attestations" | "revocations" | "attesters" | "wallets" | "active" | "references";
-export const METRICS: Metric[] = ["identities", "registrations", "claims", "attestations", "revocations", "attesters", "wallets", "active", "references"];
+export type Metric = "identities" | "registrations" | "claims" | "attestations" | "revocations" | "attesters" | "wallets" | "active" | "references" | "projects" | "users" | "activeUsers";
+export const METRICS: Metric[] = ["identities", "registrations", "claims", "attestations", "revocations", "attesters", "wallets", "active", "references", "projects", "users", "activeUsers"];
 
 /** [from, to) in unix seconds. */
 export interface Window {
@@ -86,6 +86,18 @@ function metricSql(metric: Metric): { from: string; count: string } {
       return { from: `${base} AND e.event_name IN (${list(WALLET_LINKS)})`, count: "COUNT(*)" };
     case "active":
       return { from: base, count: "COUNT(DISTINCT e.ubid)" };
+    case "projects":
+      // New projects: each contract or address identities are bound to, at the block its first identity came to be.
+      return {
+        from: `(SELECT bound_address, MIN(block_number) AS block_number FROM events WHERE bound_address IS NOT NULL AND event_name IN (${list(CREATING)}) GROUP BY bound_address) c JOIN blocks b ON b.number = c.block_number`,
+        count: "COUNT(*)",
+      };
+    case "users":
+      // New wallets: each address that has done anything here (registered, set, attested), at its first event.
+      return { from: "(SELECT actor, MIN(block_number) AS block_number FROM events WHERE actor IS NOT NULL GROUP BY actor) c JOIN blocks b ON b.number = c.block_number", count: "COUNT(*)" };
+    case "activeUsers":
+      // Wallets that did something in the bucket: the same address counts once in each bucket it is active in.
+      return { from: `${base} AND e.actor IS NOT NULL`, count: "COUNT(DISTINCT e.actor)" };
   }
 }
 

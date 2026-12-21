@@ -140,4 +140,21 @@ describe("stats", () => {
     expect(windowFrom(new URLSearchParams("from=abc&to=-5"), now)).toEqual({ from: now - 30 * DAY, to: now });
     expect(fill([], "day", { from: 1, to: 8_000_000_000 }).length).toBe(7_500);
   });
+  it("counts new projects, new wallets and active wallets by the day", () => {
+    const { log } = world();
+    const days = (metric: "projects" | "users" | "activeUsers") =>
+      Object.fromEntries(series(log.connection, metric, "day", win(0, 10)).series[0].points.filter((p) => p.v > 0).map((p) => [(Date.parse(`${p.t}T00:00:00Z`) / 1000 - T0) / DAY, p.v]));
+    // PUNKS has its first agent on day 0, OTHER on day 3. Two more PUNKS agents are no new project.
+    expect(days("projects")).toEqual({ 0: 1, 3: 1 });
+    // A wallet is new the day it first does anything: Alice registers on day 0, the collection itself on day 1, Bob on day 3.
+    expect(days("users")).toEqual({ 0: 1, 1: 1, 3: 1 });
+    // And active every day it does something: Bob and Alice both leave a statement on day 4, Bob takes his back on day 8.
+    expect(days("activeUsers")).toEqual({ 0: 1, 1: 1, 3: 1, 4: 2, 8: 1 });
+    // Over the whole window the new ones add up to everyone and everything there is.
+    const total = (metric: "projects" | "users") => series(log.connection, metric, "day", win(0, 10)).series[0].points.reduce((n, p) => n + p.v, 0);
+    expect(total("projects")).toBe(2);
+    expect(total("users")).toBe(3);
+    // A window that starts later has only what was new in it.
+    expect(series(log.connection, "users", "day", win(2, 10)).series[0].points.reduce((n, p) => n + p.v, 0)).toBe(1);
+  });
 });

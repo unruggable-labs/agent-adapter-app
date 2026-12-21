@@ -25,6 +25,10 @@ interface Loaded {
   identities: Record<NetworkId, StatsSeries>;
   /** Attestations, the total first and then one series per type. */
   attestations: Record<NetworkId, StatsSeries>;
+  /** New projects, new wallets and active wallets per bucket. */
+  newProjects: Record<NetworkId, StatsSeries>;
+  newWallets: Record<NetworkId, StatsSeries>;
+  activeWallets: Record<NetworkId, StatsSeries>;
   projects: (ProjectRow & { chain: NetworkId })[];
   failed: NetworkId[];
 }
@@ -135,22 +139,25 @@ export function StatsPage({ chains: offered, allChains = false }: { chains: Netw
         chains.map(async (c) => {
           const s = statsApi(statsSourceFor(c));
           try {
-            const [overview, claims, registrations, identities, attestations, projects] = await Promise.all([
+            const [overview, claims, registrations, identities, attestations, projects, newProjects, newWallets, activeWallets] = await Promise.all([
               s.overview(window),
               s.series("claims", bucket, window),
               s.series("registrations", bucket, window),
               s.series("identities", bucket, window),
               s.series("attestations", bucket, window, { type: true }),
               s.projects({ ...window }),
+              s.series("projects", bucket, window),
+              s.series("users", bucket, window),
+              s.series("activeUsers", bucket, window),
             ]);
-            return { c, overview, claims, registrations, identities, attestations, projects: projects.items.map((r) => ({ ...r, chain: c })), ok: true as const };
+            return { c, overview, claims, registrations, identities, attestations, newProjects, newWallets, activeWallets, projects: projects.items.map((r) => ({ ...r, chain: c })), ok: true as const };
           } catch {
             return { c, ok: false as const };
           }
         }),
       );
       if (cancelled) return;
-      const loaded: Loaded = { overview: {}, claims: {}, registrations: {}, identities: {}, attestations: {}, projects: [], failed: [] };
+      const loaded: Loaded = { overview: {}, claims: {}, registrations: {}, identities: {}, attestations: {}, newProjects: {}, newWallets: {}, activeWallets: {}, projects: [], failed: [] };
       for (const r of results) {
         if (!r.ok) {
           loaded.failed.push(r.c);
@@ -161,6 +168,9 @@ export function StatsPage({ chains: offered, allChains = false }: { chains: Netw
         loaded.registrations[r.c] = r.registrations;
         loaded.identities[r.c] = r.identities;
         loaded.attestations[r.c] = r.attestations;
+        loaded.newProjects[r.c] = r.newProjects;
+        loaded.newWallets[r.c] = r.newWallets;
+        loaded.activeWallets[r.c] = r.activeWallets;
         loaded.projects.push(...r.projects);
       }
       if (loaded.failed.length === chains.length && chains.length > 0) setError(true);
@@ -239,6 +249,19 @@ export function StatsPage({ chains: offered, allChains = false }: { chains: Netw
       return { key, label, color, points: run(pts), count: pts.reduce((a, p) => a + p.v, 0), ...(whole ? { whole: true } : {}) };
     };
     return [line("total", "All attestations", "var(--accent)", true), ...ATTESTATION_KINDS.map((k) => line(k.key, k.label, k.color))];
+  }, [data, cumulative]);
+
+  // Growth: new projects, and wallets - new ones and the ones that did something - every chain added up.
+  const growth = useMemo(() => {
+    if (!data) return null;
+    const total = (by: Record<NetworkId, StatsSeries>) => sumSeries(Object.values(by).map((s) => s.series[0]?.points ?? []));
+    const run = (pts: { t: string; v: number }[]) => (cumulative ? pts.reduce<{ t: string; v: number }[]>((acc, p) => [...acc, { t: p.t, v: (acc[acc.length - 1]?.v ?? 0) + p.v }], []) : pts);
+    const line = (key: string, label: string, color: string, pts: { t: string; v: number }[], add = true): ChartSeries & { count: number } => ({ key, label, color, points: add ? run(pts) : pts, count: pts.reduce((a, p) => a + p.v, 0) });
+    return {
+      projects: [line("projects", "New projects", "var(--accent)", total(data.newProjects))],
+      // Active wallets can't be added up over time: the same wallet is active in many weeks. Cumulative shows the new ones alone.
+      wallets: [line("new", "New wallets", "var(--c-blue)", total(data.newWallets)), ...(cumulative ? [] : [line("active", "Active wallets", "var(--c-emerald)", total(data.activeWallets), false)])],
+    };
   }, [data, cumulative]);
 
   const toggleCompare = (pick: Pick) =>
@@ -345,6 +368,33 @@ export function StatsPage({ chains: offered, allChains = false }: { chains: Netw
           </div>
         )}
         {data ? <LineChart series={statements.filter((s) => !hidden.includes(s.key))} /> : <div className="chart-empty" style={{ height: 280 }}><Skeleton w="40%" /></div>}
+      </div>
+
+      <div className="card" style={{ marginBottom: 14 }}>
+        <div className="row spread wrap" style={{ marginBottom: 8 }}>
+          <div className="section-label" style={{ margin: 0 }}>Projects per {bucket}{cumulative ? ", cumulative" : ""}</div>
+          {growth && <span className="t3 small"><b className="num">{growth.projects[0].count.toLocaleString()}</b> new in this window</span>}
+        </div>
+        {growth ? <LineChart series={growth.projects} /> : <div className="chart-empty" style={{ height: 280 }}><Skeleton w="40%" /></div>}
+        <p className="hint" style={{ margin: "8px 0 0" }}>A project is a collection or address that agents are bound to. It counts in the {bucket} its first agent appeared.</p>
+      </div>
+
+      <div className="card" style={{ marginBottom: 14 }}>
+        <div className="row spread wrap" style={{ marginBottom: 8 }}>
+          <div className="section-label" style={{ margin: 0 }}>Wallets per {bucket}{cumulative ? ", cumulative" : ""}</div>
+          {growth && (
+            <span className="row wrap" style={{ gap: 12 }}>
+              {growth.wallets.map((s) => (
+                <span key={s.key} className="t3 small"><span className="chart-swatch" style={{ background: s.color }} />{s.label}{s.key === "new" && <> <b className="num">{s.count.toLocaleString()}</b></>}</span>
+              ))}
+            </span>
+          )}
+        </div>
+        {growth ? <LineChart series={growth.wallets} /> : <div className="chart-empty" style={{ height: 280 }}><Skeleton w="40%" /></div>}
+        <p className="hint" style={{ margin: "8px 0 0" }}>
+          A wallet is any address that registered an agent or left a star, rating or review. New is its first time. Active is any {bucket} it did something.
+          {chains.length > 1 && " A wallet on two chains counts on each."}
+        </p>
       </div>
 
       <ProjectsTable rows={data?.projects ?? null} allChains={allChains} window={window} compare={compare} onToggleCompare={toggleCompare} />
