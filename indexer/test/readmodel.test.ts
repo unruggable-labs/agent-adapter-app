@@ -39,7 +39,7 @@ function chain(slug: string, chainId: bigint, seed: number) {
   const views = new ViewCache(store, {} as PublicClient);
   // Block times that climb with the block, offset per chain so two chains interleave.
   const timeOf = (o: { blockNumber: bigint }) => 1_700_000_000 + Number(o.blockNumber) * 7 + seed;
-  const model = new ReadModel(db, store, (id) => views.holder(id), timeOf, () => `${stamp.events}`);
+  const model = new ReadModel(db, store, (id) => views.holder(id), timeOf, (id) => views.searchText(id), () => `${stamp.events}`);
   followHolders(views.advisories, model);
 
   for (let t = 0; t < 14; t++) register(Standard.ERC721, t % 3 ? PUNKS : KITTIES, BigInt(seed * 100 + 40 - t * 3));
@@ -80,6 +80,13 @@ const QUERIES = [
   `bound=${PUNKS}`, `bound=${PUNKS}&sort=stars`, `bound=${PUNKS}&sort=tokenId&limit=3`, `bound=${KITTIES}&registration=registered`,
   `holder=${WHALE}`, `holder=${WHALE}&limit=3&offset=2`, `holder=${address(0xc1)}`, `wallet=${WHALE}`,
   "tokenId=140", "tokenId=notanumber", `bound=${PUNKS.toUpperCase().replace("0X", "0x")}`,
+  // The search box: text in its names, a number, a 0x prefix.
+  "q=demo", "q=DEMOPUNKS", "q=punks%20%23", "q=nothing-like-it", "q=%23", `bound=${PUNKS}&q=demo&sort=stars`,
+  "q=137", "q=%23137", "q=9001", "q=%239002", "q=007", "q=0", "q=237",
+  "q=0x", "q=0x0000000000000000000000000000000000000000", `q=${PUNKS}`, `q=${WHALE}`, `q=${WHALE.slice(0, 30)}`, "q=0xff", "q=0x00000000000000000000000000000000000000c",
+  // Created in a window.
+  "from=1700000100&to=1700000200", "from=1700000150", "to=1700000150", "from=1&to=2", "from=1700000100&to=1700000300&standard=ERC721&sort=stars", "from=abc",
+  "registration=claimed&from=1700000100&to=1700000300",
 ];
 
 function same(scopes: ChainScope[], plains: ChainScope[]) {
@@ -96,6 +103,7 @@ const STATEMENT_QUERIES = [
   "type=STAR", "type=RATING", "type=STAR,RATING", "type=NOPE", "standard=ERC721", "standard=ACCOUNT",
   `attester=${WHALE}`, `attester=${WHALE}&type=RATING&limit=3&offset=1`, `attester=${address(0xd0)}`, `attester=${address(0x99)}`,
   "resolution=resolved", "resolution=unresolved", "resolution=unresolved&type=STAR",
+  "from=1700000200&to=1700000400", "from=1700000300", "to=1700000300&type=STAR", "resolution=resolved&from=1700000200&to=1700000500", "resolution=unresolved&from=1&to=9999999999", "from=abc",
 ];
 
 function sameStatements(scopes: ChainScope[], plains: ChainScope[], extra: string[] = []) {
@@ -202,12 +210,26 @@ describe("the identities table", () => {
     expect(a.model.reconcile(1000)).toBe(0); // nothing went unreported
   });
 
+  it("finds an identity by a name it is given later: a card read, a contract that says what it is called", () => {
+    const a = chain("alpha", 1n, 1);
+    const kitty = a.tokens.find((t) => t.boundAddress === KITTIES)!;
+    expect(listIdentities([a.scope], new URLSearchParams("q=tabby")).total).toBe(0);
+    a.views.advisories.write({ cards: new Map([[kitty.ubid, { key: "k", card: { image: null, name: "Tabby the Third", description: null, source: "token" as const }, at: 2 }]]) });
+    expect(listIdentities([a.scope], new URLSearchParams("q=tabby")).items.map((i) => i.ubid)).toEqual([kitty.ubid]);
+    expect(listIdentities([a.scope], new URLSearchParams("q=crypto")).total).toBe(0);
+    a.views.advisories.write({ contracts: new Map([[KITTIES, { trustBase: null, name: "CryptoKitties", collection: null, at: 2 }]]) });
+    expect(listIdentities([a.scope], new URLSearchParams("q=crypto")).total).toBe(listIdentities([a.plain], new URLSearchParams("q=crypto")).total);
+    expect(listIdentities([a.scope], new URLSearchParams("q=crypto")).total).toBeGreaterThan(1);
+    same([a.scope], [a.plain]);
+    expect(a.model.reconcile(1000)).toBe(0);
+  });
+
   it("is trusted after a restart when it was built from this log, built again when it wasn't, and after the store is emptied", () => {
     const a = chain("alpha", 1n, 1);
     const rows = () => (a.db.prepare("SELECT COUNT(*) AS n FROM rm_identities").get() as { n: number }).n;
     expect(rows()).toBe(20);
     const lines: string[] = [];
-    const again = () => new ReadModel(a.db, a.store, (id) => a.views.holder(id), a.scope.timeOf, () => `${a.stamp.events}`, (l) => lines.push(l));
+    const again = () => new ReadModel(a.db, a.store, (id) => a.views.holder(id), a.scope.timeOf, (id) => a.views.searchText(id), () => `${a.stamp.events}`, (l) => lines.push(l));
     // The same log: the table stands as it is.
     again().ready();
     expect(lines).toEqual([]);
@@ -226,7 +248,7 @@ describe("the identities table", () => {
   it("finds and rewrites a row that differs from the store, and says so", () => {
     const a = chain("alpha", 1n, 1);
     const lines: string[] = [];
-    const model = new ReadModel(a.db, a.store, (id) => a.views.holder(id), a.scope.timeOf, () => `${a.stamp.events}`, (l) => lines.push(l));
+    const model = new ReadModel(a.db, a.store, (id) => a.views.holder(id), a.scope.timeOf, (id) => a.views.searchText(id), () => `${a.stamp.events}`, (l) => lines.push(l));
     model.ready();
     a.db.prepare("UPDATE rm_identities SET stars = 99 WHERE ubid = ?").run(a.tokens[0].ubid);
     a.db.prepare("DELETE FROM rm_identities WHERE ubid = ?").run(a.tokens[1].ubid);
@@ -239,7 +261,7 @@ describe("the identities table", () => {
   it("leaves a list to the store while a row has no block time, rather than order it wrongly", () => {
     const a = chain("alpha", 1n, 1);
     const undated: ChainScope = { ...a.scope, timeOf: () => null };
-    const model = new ReadModel(new DatabaseSync(":memory:"), a.store, (id) => a.views.holder(id), () => null, () => "x");
+    const model = new ReadModel(new DatabaseSync(":memory:"), a.store, (id) => a.views.holder(id), () => null, (id) => a.views.searchText(id), () => "x");
     model.ready();
     expect(model.usable).toBe(false);
     same([{ ...undated, readModel: model }], [{ ...a.plain, timeOf: () => null }]);

@@ -26,7 +26,7 @@ import type { AttestationRecord, IdentityState, OrderKey, ProjectionStore } from
  */
 
 /** Bumped when a column or its meaning changes: the table is dropped and built again. */
-const SCHEMA = "2";
+const SCHEMA = "3";
 
 export type Registration = "registered" | "counterfactual" | "unclaimed";
 export const registrationOf = (i: IdentityState): Registration => (i.agentIds.length > 0 ? "registered" : i.claimed ? "counterfactual" : "unclaimed");
@@ -41,6 +41,14 @@ export interface IdentityFilter {
   wallet?: string;
   not?: string;
   tokenId?: bigint;
+  /**
+   * What the search box takes, lowercased: a number (a token id or an ERC-8004 agent id, whole),
+   * a 0x prefix (of the UBID, the bound address, the wallet or the holder), or text (in its names).
+   */
+  q?: string;
+  /** Created in [from, to), unix seconds. */
+  from?: number | null;
+  to?: number | null;
 }
 
 export type IdentityOrder = "newest" | "stars" | "tokenId";
@@ -67,13 +75,19 @@ interface Row {
   holder: string | null;
   wallet: string | null;
   stars: number;
+  /** Its names, lowercased: what a text search looks in. */
+  text: string;
+  /** Its ERC-8004 agent ids, each between spaces, so one is found whole: " 12 904 ". */
+  agent_ids: string;
 }
 
-const COLUMNS = ["ubid", "created_block", "created_index", "created_time", "standard", "registration", "claimed", "bound", "token_id", "holder", "wallet", "stars"] as const;
+const COLUMNS = ["ubid", "created_block", "created_index", "created_time", "standard", "registration", "claimed", "bound", "token_id", "holder", "wallet", "stars", "text", "agent_ids"] as const;
 const tokenKey = (id: bigint) => id.toString(16).padStart(64, "0");
 
 /** What lists filter and order by. Every one ends newest first, the order within any filter. */
 const INDEXES: [string, string][] = [
+  // Everything the collections list groups and counts, so it reads this index and never the rows.
+  ["rm_identities_collections", "bound, standard, registration, created_block, created_index, created_time"],
   ["rm_identities_newest", "created_block DESC, created_index DESC"],
   ["rm_identities_bound", "bound, created_block DESC, created_index DESC"],
   ["rm_identities_holder", "holder, created_block DESC, created_index DESC"],
@@ -113,6 +127,9 @@ export interface StatementFilter {
   ubid?: string;
   /** About a UBID that is an identity (resolved) or isn't one yet (unresolved). */
   resolution?: "resolved" | "unresolved";
+  /** Made in [from, to), unix seconds. */
+  from?: number | null;
+  to?: number | null;
 }
 
 export interface StatementRef {
@@ -145,6 +162,8 @@ export class ReadModel {
     private readonly store: ProjectionStore,
     private readonly holderOf: (id: IdentityState) => Address | null,
     private readonly timeOf: (order: OrderKey) => number | null,
+    /** An identity's names, lowercased (ViewCache.searchText). */
+    private readonly textOf: (id: IdentityState) => string,
     /** What says which log this is: its event count and checkpoint. */
     private readonly logStamp: () => string,
     private readonly log: (line: string) => void = () => {},
@@ -162,7 +181,7 @@ export class ReadModel {
       CREATE TABLE IF NOT EXISTS rm_identities (
         ubid TEXT PRIMARY KEY, created_block INTEGER NOT NULL, created_index INTEGER NOT NULL, created_time INTEGER,
         standard INTEGER NOT NULL, registration TEXT NOT NULL, claimed INTEGER NOT NULL, bound TEXT NOT NULL, token_id TEXT NOT NULL,
-        holder TEXT, wallet TEXT, stars INTEGER NOT NULL
+        holder TEXT, wallet TEXT, stars INTEGER NOT NULL, text TEXT NOT NULL, agent_ids TEXT NOT NULL
       ) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS rm_attestations (
         attestation_id TEXT PRIMARY KEY, block INTEGER NOT NULL, log_index INTEGER NOT NULL, time INTEGER,
@@ -198,6 +217,7 @@ export class ReadModel {
         // Rows first and the indexes after: filling a table through its indexes is several times the work.
         for (const [name] of [...INDEXES, ...STATEMENT_INDEXES]) this.db.exec(`DROP INDEX IF EXISTS ${name}`);
         this.db.exec("DELETE FROM rm_identities; DELETE FROM rm_attestations;");
+        this.version++;
         this.putStatements([...this.store.attestations.values()]);
         // Every identity's stars in one pass over the statements, not one reputation each.
         this.put([...this.store.identities.values()], this.store.starCounts());
@@ -237,6 +257,7 @@ export class ReadModel {
       this.put(ids);
       const drop = this.db.prepare("DELETE FROM rm_identities WHERE ubid = ?");
       for (const ubid of gone) drop.run(ubid);
+      if (gone.length) this.version++;
       // The statements about each touched UBID: a new one, one revoked and made again, or - when
       // the identity itself has just come to be - every one made about it before it did.
       for (const ubid of touched) this.putStatements(this.store.attestationsAbout(ubid));
@@ -256,6 +277,23 @@ export class ReadModel {
       const id = this.store.identities.get(ubid);
       if (id) set.run(this.holderOf(id), ubid);
     }
+  }
+
+  /** Cards were read, or contracts changed what they are called: the names in those identities' rows follow. */
+  namesWritten(cards: Iterable<Hex>, contracts: Address[]): void {
+    const ids: IdentityState[] = [];
+    for (const ubid of cards) {
+      const id = this.store.identities.get(ubid);
+      if (id) ids.push(id);
+    }
+    for (const address of contracts) {
+      for (const { ubid } of this.db.prepare("SELECT ubid FROM rm_identities WHERE bound = ?").all(address) as { ubid: Hex }[]) {
+        const id = this.store.identities.get(ubid);
+        if (id) ids.push(id);
+      }
+    }
+    const set = this.db.prepare("UPDATE rm_identities SET text = ? WHERE ubid = ?");
+    for (const id of ids) set.run(this.textOf(id), id.ubid);
   }
 
   /**
@@ -282,6 +320,21 @@ export class ReadModel {
     if (filter.wallet) add("wallet = ?", filter.wallet);
     if (filter.not) add("ubid <> ?", filter.not);
     if (filter.tokenId !== undefined) add("token_id = ?", tokenKey(filter.tokenId));
+    if (filter.from != null) add("created_time >= ?", filter.from);
+    if (filter.to != null) add("created_time < ?", filter.to);
+    if (filter.q) {
+      const q = filter.q;
+      const numeric = /^#?\d+$/.test(q) ? q.replace(/^#/, "") : null;
+      if (numeric !== null) {
+        // The number as it is written is the number, or it is nobody's ("007" is not token 7).
+        if (BigInt(numeric).toString() === numeric) add("(token_id = ? OR instr(agent_ids, ?) > 0)", tokenKey(BigInt(numeric)), ` ${numeric} `);
+        else add("0");
+      } else if (/^0x[0-9a-f]{1,64}$/.test(q)) {
+        // A prefix, as a range: everything from q up to q followed by a letter past f.
+        const end = `${q}g`;
+        add("((ubid >= ? AND ubid < ?) OR (bound >= ? AND bound < ?) OR (wallet >= ? AND wallet < ?) OR (holder >= ? AND holder < ?))", q, end, q, end, q, end, q, end);
+      } else add("instr(text, ?) > 0", q);
+    }
     const cond = where.length ? `WHERE ${where.join(" AND ")}` : "";
     const by = order === "stars" ? "stars DESC, " : order === "tokenId" ? "token_id ASC, " : "";
     // Unfiltered, the count is the registry's size: no need to walk the table for it.
@@ -317,6 +370,7 @@ export class ReadModel {
       this.put(wrong);
       const drop = this.db.prepare("DELETE FROM rm_identities WHERE ubid = ?");
       for (const ubid of gone) drop.run(ubid);
+      this.version++;
       this.db.exec("COMMIT");
     } catch (e) {
       this.db.exec("ROLLBACK");
@@ -335,6 +389,20 @@ export class ReadModel {
    */
   collections(exclude: number[], bound?: string): CollectionRef[] {
     this.flush();
+    // Every collection's line changes only when an identity's row does, so between two events
+    // the whole list is the one before.
+    const key = `${this.version}:${exclude.join(",")}`;
+    if (!bound && this.grouped?.key === key) return this.grouped.rows;
+    const rows = this.group(exclude, bound);
+    if (!bound) this.grouped = { key, rows };
+    return rows;
+  }
+
+  private grouped: { key: string; rows: CollectionRef[] } | null = null;
+  /** Goes up whenever identity rows are written: what a kept answer was counted from. */
+  private version = 0;
+
+  private group(exclude: number[], bound?: string): CollectionRef[] {
     const not = exclude.length ? `standard NOT IN (${exclude.map(() => "?").join(",")})` : "1";
     const one = bound ? " AND bound = ?" : "";
     const args = bound ? [...exclude, bound] : exclude;
@@ -380,6 +448,8 @@ export class ReadModel {
     if (filter.ubid) add("ubid = ?", filter.ubid);
     if (filter.resolution === "resolved") add("standard IS NOT NULL");
     if (filter.resolution === "unresolved") add("standard IS NULL");
+    if (filter.from != null) add("time >= ?", filter.from);
+    if (filter.to != null) add("time < ?", filter.to);
     const cond = where.length ? `WHERE ${where.join(" AND ")}` : "";
     const total = where.length ? (this.db.prepare(`SELECT COUNT(*) AS n FROM rm_attestations ${cond}`).get(...args) as { n: number }).n : this.store.attestations.size;
     const rows = take > 0 ? this.db.prepare(`SELECT attestation_id, time FROM rm_attestations ${cond} ORDER BY block DESC, log_index DESC LIMIT ? OFFSET ?`).all(...args, take, skip) as { attestation_id: Hex; time: number }[] : [];
@@ -455,12 +525,15 @@ export class ReadModel {
       token_id: tokenKey(id.tokenId),
       holder: this.holderOf(id),
       wallet: id.agentWallet,
+      text: this.textOf(id),
+      agent_ids: id.agentIds.length ? ` ${id.agentIds.join(" ")} ` : "",
       stars: stars ? stars.get(id.ubid) ?? 0 : this.store.reputation(id.ubid).stars,
     };
   }
 
   private put(ids: IdentityState[], stars?: Map<Hex, number>): void {
     if (ids.length === 0) return;
+    this.version++;
     const insert = this.db.prepare(`INSERT OR REPLACE INTO rm_identities (${COLUMNS.join(", ")}) VALUES (${COLUMNS.map(() => "?").join(", ")})`);
     for (const id of ids) {
       const row = this.rowOf(id, stars);
@@ -477,7 +550,8 @@ export class ReadModel {
   }
 }
 
-/** Wire the advisory store's holder writes to the table. */
+/** Wire the advisory store's writes to the table: holders, and the names cards and contracts give. */
 export function followHolders(advisories: AdvisoryStore, model: ReadModel): void {
   advisories.onHolders = (holders) => model.holdersWritten(holders);
+  advisories.onNames = (cards, contracts) => model.namesWritten(cards, contracts);
 }

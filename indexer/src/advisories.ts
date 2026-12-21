@@ -102,6 +102,8 @@ export class AdvisoryStore {
   private rereadLabel: string | null = null;
   /** Called inside a write's transaction with the holders it wrote: the read model's rows follow (readmodel.ts). */
   onHolders: ((holders: Map<Hex, HolderFact>) => void) | null = null;
+  /** Likewise the cards it wrote, and the contracts whose name (their own or their collection's) changed. */
+  onNames: ((cards: Iterable<Hex>, contracts: Address[]) => void) | null = null;
 
   constructor(private readonly db: DatabaseSync | null = null) {
     if (!db) return;
@@ -189,13 +191,21 @@ export class AdvisoryStore {
     marks?: Dirty;
   }): void {
     for (const [k, v] of batch.holders ?? []) this.holders.set(k, v);
-    for (const [k, v] of batch.contracts ?? []) this.contracts.set(k.toLowerCase() as Address, v);
+    const renamed: Address[] = [];
+    for (const [k, v] of batch.contracts ?? []) {
+      const key = k.toLowerCase() as Address;
+      const had = this.contracts.get(key);
+      if (!had || had.name !== v.name || had.collection?.name !== v.collection?.name) renamed.push(key);
+      this.contracts.set(key, v);
+    }
+    const named = () => { if (batch.cards?.size || renamed.length) this.onNames?.(batch.cards?.keys() ?? [], renamed); };
     for (const [k, v] of batch.cards ?? []) this.cards.set(k, v);
     for (const [k, v] of batch.txRefs ?? []) this.txRefs.set(k.toLowerCase() as Hex, v);
     if (batch.watchedTo !== undefined) this.watchCheckpoint = batch.watchedTo;
     const db = this.db;
     if (!db) {
       if (batch.holders?.size) this.onHolders?.(batch.holders);
+      named();
       return this.mark(batch.marks);
     }
     const json = (v: unknown) => (v === null ? null : JSON.stringify(v));
@@ -210,6 +220,7 @@ export class AdvisoryStore {
       const t = db.prepare("INSERT OR REPLACE INTO advisory_txrefs (hash, found, at) VALUES (?, ?, ?)");
       for (const [k, v] of batch.txRefs ?? []) t.run(k.toLowerCase(), v.found ? 1 : 0, v.at);
       if (batch.holders?.size) this.onHolders?.(batch.holders);
+      named();
       this.mark(batch.marks);
       if (batch.watchedTo !== undefined) db.prepare("INSERT OR REPLACE INTO advisory_meta (key, value) VALUES ('watch_checkpoint', ?)").run(batch.watchedTo.toString());
       db.exec("COMMIT");

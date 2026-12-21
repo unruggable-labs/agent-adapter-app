@@ -150,7 +150,7 @@ export class ChainRuntime implements ChainInfo {
     this.views = new ViewCache(o.store, o.client, { ...(this.enrichmentMode === "events" ? { eventOnly: true, batch: 10, concurrency: 1, gapMs: 1000, backfillPerHour: o.cardBackfillPerHour ?? 0 } : {}), canReadRpc: () => this.enrichmentMode !== "off" && this.canReadRpc("enrichment"), log: (line) => this.say(line) }, this.advisories);
     if (o.log?.connection) {
       const log = o.log;
-      this.readModel = new ReadModel(log.connection, o.store, (id) => this.views.holder(id), (order) => this.timeOf(order), () => {
+      this.readModel = new ReadModel(log.connection, o.store, (id) => this.views.holder(id), (order) => this.timeOf(order), (id) => this.views.searchText(id), () => {
         const cp = log.checkpoint();
         return `${log.count()}:${cp?.number ?? ""}:${cp?.hash ?? ""}`;
       }, (line) => this.say(line));

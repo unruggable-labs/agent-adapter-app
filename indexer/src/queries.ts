@@ -161,12 +161,7 @@ export function viewOf(c: ChainScope, id: IdentityState, full: { viewer?: Addres
 function matchesText(views: ViewCache, id: IdentityState, q: string): boolean {
   const numeric = /^#?\d+$/.test(q) ? q.replace(/^#/, "") : null;
   if (numeric !== null) return id.tokenId.toString() === numeric || id.agentIds.some((agentId) => agentId.toString() === numeric);
-  const s = views.summary(id);
-  return [s.agentName, s.contractName, s.subjectLabel, s.card?.name]
-    .filter(Boolean)
-    .join(" ")
-    .toLowerCase()
-    .includes(q);
+  return views.searchText(id).includes(q);
 }
 
 /** Does a hex query prefix one of the identity's addresses or its UBID? */
@@ -221,9 +216,10 @@ export function listIdentities(chains: ChainScope[], p: URLSearchParams): Page<C
 
   // Asked of the table where every chain keeps one (readmodel.ts): the UBIDs on this page, from
   // an index, and how many match - not every identity copied, filtered and sorted to find them.
-  // What the table has no column for yet (a text search, a date range, order by name) is worked
-  // out from the store below, as it always was; both give the same list.
-  if (!q && from === null && to === null && sort !== "name" && chains.every((c) => c.readModel)) {
+  // What the table has no column for (order by name, and the date an identity was claimed as
+  // opposed to created) is worked out from the store below, as it always was; both give the same list.
+  const dated = from !== null || to !== null;
+  if (sort !== "name" && !(dated && registrations?.has("claimed")) && (!dated || (Number.isFinite(from ?? 0) && Number.isFinite(to ?? 0))) && chains.every((c) => c.readModel)) {
     for (const c of chains) c.readModel!.flush();
     if (chains.every((c) => c.readModel!.usable)) {
       const order: IdentityOrder = sort === "stars" ? "stars" : sort === "tokenId" ? "tokenId" : "newest";
@@ -232,6 +228,7 @@ export function listIdentities(chains: ChainScope[], p: URLSearchParams): Page<C
         registrations: registrations ? [...registrations] : undefined,
         bound, holder, wallet, not,
         tokenId: t ?? undefined,
+        q: q || undefined, from, to,
       };
       let total = 0;
       const several = chains.length > 1;
@@ -409,12 +406,14 @@ export function listAttestations(chains: ChainScope[], p: URLSearchParams) {
   const to = p.has("to") ? Number(p.get("to")) : null;
 
   // From the table where every chain keeps one, as the identities are (readmodel.ts). A date
-  // range has no column yet and is worked out from the store below.
-  if (from === null && to === null && (resolution === null || resolution === "resolved" || resolution === "unresolved") && chains.every((c) => c.readModel)) {
+  // range over statements about UBIDs nobody has registered goes by the first statement about
+  // each, which the table has no column for: that one is worked out from the store below.
+  const dated = from !== null || to !== null;
+  if (!(dated && resolution === "unresolved") && (!dated || (Number.isFinite(from ?? 0) && Number.isFinite(to ?? 0))) && (resolution === null || resolution === "resolved" || resolution === "unresolved") && chains.every((c) => c.readModel)) {
     for (const c of chains) c.readModel!.flush();
     if (chains.every((c) => c.readModel!.usable)) {
       const numbers = (wanted: Set<string> | null, all: Record<number, string>) => (wanted ? Object.entries(all).filter(([, name]) => wanted.has(name)).map(([n]) => Number(n)) : undefined);
-      const filter = { types: numbers(types, ATTESTATION_TYPE_NAMES), standards: numbers(standards, STANDARD_NAMES), attester, ubid, resolution: resolution ?? undefined };
+      const filter = { types: numbers(types, ATTESTATION_TYPE_NAMES), standards: numbers(standards, STANDARD_NAMES), attester, ubid, resolution: resolution ?? undefined, from, to };
       const several = chains.length > 1;
       let total = 0;
       const found: { c: ChainScope; ci: number; i: number; id: Hex; time: number }[] = [];

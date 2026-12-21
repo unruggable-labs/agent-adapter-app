@@ -260,6 +260,12 @@ export class ViewCache {
     return { ...labelsFrom(c?.name ?? null, id, card?.agentName, card?.source === "token" ? card.name : null), holder: this.holder(id), card };
   }
 
+  /** What a text search matches an identity on: its names, lowercased (queries.ts matchesText, readmodel.ts). */
+  searchText(id: IdentityState): string {
+    const s = this.summary(id);
+    return [s.agentName, s.contractName, s.subjectLabel, s.card?.name].filter(Boolean).join(" ").toLowerCase();
+  }
+
   /** The view, now, from what is stored. Never reads the chain. */
   view(id: IdentityState) {
     const h = this.advisories.holder(id.ubid);

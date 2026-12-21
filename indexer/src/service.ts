@@ -47,8 +47,30 @@ export interface ApiResponse {
   type?: string;
 }
 
+/**
+ * The two figures of an overview that mean walking every identity, kept until the registry they
+ * were counted from changes. The overview is asked by every open tab every few seconds, and
+ * between two events - most of the time - the answer is the one before.
+ */
+const counted = new WeakMap<object, { key: string; projects: number; registered: number }>();
+function countsOf(c: ApiChain): { projects: number; registered: number } {
+  // Identities only come to be and agents are only minted, so these three say whether anything counted has changed.
+  const key = `${c.store.generation}:${c.store.identities.size}:${c.store.agents.size}`;
+  const had = counted.get(c.store);
+  if (had?.key === key) return had;
+  const bound = new Set<string>();
+  let registered = 0;
+  for (const i of c.store.identities.values()) {
+    bound.add(i.boundAddress);
+    if (i.agentIds.length > 0) registered++;
+  }
+  const fresh = { key, projects: bound.size, registered };
+  counted.set(c.store, fresh);
+  return fresh;
+}
+
 function chainOverview(c: ApiChain) {
-  const ids = [...c.store.identities.values()];
+  const counts = countsOf(c);
   return {
     chain: c.slug,
     label: c.label,
@@ -59,9 +81,9 @@ function chainOverview(c: ApiChain) {
     identities: c.store.identities.size,
     agents: c.store.agents.size,
     /** Distinct collections and contracts identities are bound to - one collection with a hundred agents counts once. */
-    projects: new Set(ids.map((i) => i.boundAddress)).size,
+    projects: counts.projects,
     /** Identities with an ERC-8004 agent minted; the rest are counterfactual claims. */
-    registered: ids.filter((i) => i.agentIds.length > 0).length,
+    registered: counts.registered,
     attestations: c.store.attestations.size,
     dropped: c.store.dropped.length,
     inertRevocations: c.store.inertRevocations.length,

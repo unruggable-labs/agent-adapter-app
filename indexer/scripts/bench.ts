@@ -131,7 +131,7 @@ async function measure(path: string): Promise<void> {
   row("load the advisories", ms(t2));
   // The identities table: built on the first start (and after a crash or a reorg), trusted after that.
   const stamp = () => `${log.count()}:${log.checkpoint()?.number ?? ""}`;
-  const model = () => new ReadModel(log.connection, store, (id) => views.holder(id), (o) => log.blockTimestamp(o.blockNumber), stamp);
+  const model = () => new ReadModel(log.connection, store, (id) => views.holder(id), (o) => log.blockTimestamp(o.blockNumber), (id) => views.searchText(id), stamp);
   const t3 = performance.now();
   model().ready();
   row("build the identities table (first start only)", ms(t3));
