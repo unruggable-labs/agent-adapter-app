@@ -281,13 +281,16 @@ export class EventLog {
   *events(): IterableIterator<StoredEvent> {
     const page = this.db.prepare(
       `SELECT block_number, log_index, block_hash, tx_hash, event_name, args, contract_block FROM events
-       WHERE block_number > ? OR (block_number = ? AND log_index > ?)
+       WHERE (block_number, log_index) > (?, ?)
        ORDER BY block_number, log_index LIMIT ?`,
+      // A row value, not "block > ? OR (block = ? AND index > ?)": the planner turns this one
+      // into a seek on the primary key, and the OR into a scan from the first row - so every
+      // chunk re-read everything before it, and a start took time with the square of the log.
     );
     let afterBlock = -1;
     let afterIndex = -1;
     for (;;) {
-      const rows = page.all(afterBlock, afterBlock, afterIndex, REPLAY_CHUNK) as {
+      const rows = page.all(afterBlock, afterIndex, REPLAY_CHUNK) as {
         block_number: number;
         log_index: number;
         block_hash: string;
