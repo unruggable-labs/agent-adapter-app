@@ -24,3 +24,22 @@ jobs:
         working-directory: indexer
       - run: npx tsc --noEmit
         working-directory: indexer
+
+  app:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - run: npm ci --no-audit --no-fund
+        working-directory: app
+      - run: npm run typecheck
+        working-directory: app
+      # The same build the deploy runs, so a build that fails is found here and not on the box.
+      - run: npm run build
+        working-directory: app
+        env:
+          VITE_SEPOLIA_API: /api

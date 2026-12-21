@@ -133,6 +133,11 @@ describe("stats", () => {
   it("fills buckets and parses windows", () => {
     expect(fill([], "day", win(0, 3)).map((p) => p.t)).toEqual(["2026-09-01", "2026-09-02", "2026-09-03"]);
     expect(windowFrom(new URLSearchParams(""), 1000 * DAY)).toEqual({ from: 970 * DAY, to: 1000 * DAY });
-    expect(windowFrom(new URLSearchParams("from=10&to=20"))).toEqual({ from: 10, to: 20 });
+    expect(windowFrom(new URLSearchParams("from=1700000000&to=1700086400"))).toEqual({ from: 1700000000, to: 1700086400 });
+    // A window is kept to years: a series makes a point per bucket, so one to the year 250000 filled the heap.
+    const now = 1_800_000_000;
+    expect(windowFrom(new URLSearchParams("from=1&to=8000000000000"), now)).toEqual({ from: 1_420_070_400, to: now + DAY });
+    expect(windowFrom(new URLSearchParams("from=abc&to=-5"), now)).toEqual({ from: now - 30 * DAY, to: now });
+    expect(fill([], "day", { from: 1, to: 8_000_000_000 }).length).toBe(7_500);
   });
 });

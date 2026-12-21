@@ -1,5 +1,6 @@
-import { createServer } from "node:http";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { getHeapStatistics } from "node:v8";
+import { existsSync, readFileSync, statfsSync, statSync } from "node:fs";
 import { dirname, extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isAddress, type Address, type Hex } from "viem";
@@ -12,7 +13,7 @@ import { limitClassOf, limitHeaders, RateLimiter } from "./ratelimit.js";
 import { attestationView, collectionView, findIdentity, listCollections, type CollectionRow } from "./queries.js";
 import type { ChainRuntime } from "./runtime.js";
 import { overview as statsOverview, series as statsSeries } from "./stats.js";
-import { handleApi } from "./service.js";
+import { handleApi, toJson } from "./service.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const legacyUi = join(here, "..", "ui", "index.html");
@@ -60,7 +61,36 @@ const PUBLIC_SITES = [
  * multichain explorer. A request for a chain's own hostname (robinhood.adapterscan.com) sees only
  * that chain, so the old per-chain sites keep working from the same process.
  */
-export function startServer(chains: ChainRuntime[], port: number) {
+export interface ServerOptions {
+  /** Chains that could not start: named in the health answer, served by nobody. */
+  failed?: { slug: string; error: string }[];
+  /** Where the databases, pictures and cache live, for the disk check. */
+  dataDir?: string;
+}
+
+/** Disk and heap past these are a problem to hear about while there is still room to act. */
+const DISK_FULL = 0.9;
+const HEAP_FULL = 0.85;
+
+/** What is wrong with the process itself; empty when nothing is. */
+function processProblems(dataDir?: string): string[] {
+  const out: string[] = [];
+  const heap = getHeapStatistics();
+  if (heap.used_heap_size > heap.heap_size_limit * HEAP_FULL) out.push(`memory: the heap is at ${Math.round((heap.used_heap_size / heap.heap_size_limit) * 100)}% of its limit`);
+  if (dataDir) {
+    try {
+      const fs = statfsSync(dataDir);
+      const used = 1 - fs.bavail / fs.blocks;
+      if (fs.blocks > 0 && used > DISK_FULL) out.push(`disk: ${Math.round(used * 100)}% full`);
+    } catch {
+      // No reading is not a full disk.
+    }
+  }
+  return out;
+}
+
+export function startServer(chains: ChainRuntime[], port: number, opts: ServerOptions = {}) {
+  const startedAt = Date.now();
   for (const c of chains) c.start();
   /** The chains a request sees: its host's chain if the host is one's own site, else all of them. */
   const scopeFor = (host: string) => {
@@ -81,7 +111,7 @@ export function startServer(chains: ChainRuntime[], port: number) {
   // Our own calls to another of our sites go with the key, so the box isn't limited by itself.
   const ownKey: Record<string, string> = process.env.ADAPTER_API_KEY ? { "x-adapterscan-key": process.env.ADAPTER_API_KEY } : {};
 
-  const server = createServer(async (req, res) => {
+  const handle = async (req: IncomingMessage, res: ServerResponse) => {
     // A request line that isn't a path ("//") makes URL throw; unanswered, that ends the process.
     const url = (() => {
       try {
@@ -98,6 +128,24 @@ export function startServer(chains: ChainRuntime[], port: number) {
     const host = (req.headers["x-forwarded-host"] as string | undefined) ?? req.headers.host ?? "localhost";
     const proto = (req.headers["x-forwarded-proto"] as string | undefined) ?? (host.startsWith("localhost") || host.startsWith("127.") ? "http" : "https");
     const origin = `${proto}://${host}`;
+    // ---- is it well? 200 when it is, 503 with the reasons when it isn't: what a monitor asks.
+    // Before the fair-use limit, so the check itself is never the thing refused.
+    if (url.pathname === "/api/health") {
+      const seen = scopeFor(host);
+      const problems = [
+        ...(opts.failed ?? []).map((f) => ({ chain: f.slug, problem: `could not start: ${f.error}` })),
+        ...seen.flatMap((c) => c.problems().map((problem) => ({ chain: c.slug, problem }))),
+        ...processProblems(opts.dataDir).map((problem) => ({ chain: null, problem })),
+      ];
+      res.writeHead(problems.length ? 503 : 200, { "content-type": "application/json", "cache-control": "no-store", "access-control-allow-origin": "*" });
+      res.end(toJson({
+        ok: problems.length === 0,
+        problems,
+        chains: seen.map((c) => { const s = c.status(); return { chain: c.slug, state: s.state, syncedTo: s.syncedTo, head: s.head, lastSyncAt: s.lastSyncAt, watcher: s.watcher ?? null }; }),
+        uptimeSeconds: Math.round((Date.now() - startedAt) / 1000),
+      }));
+      return;
+    }
     // The fair-use limit (ratelimit.ts): every answer says what's left; over it, a 429 and when to come back.
     const cls = limitClassOf(url.pathname, url.search);
     const verdict = cls ? limiter.check(limiter.callerOf(req), cls) : null;
@@ -388,6 +436,20 @@ export function startServer(chains: ChainRuntime[], port: number) {
     } catch (err) {
       send(500, "application/json", JSON.stringify({ error: String(err) }));
     }
+  };
+  // Whatever a request throws, anywhere in its handling, is that request's 500 and a line in the
+  // log - never an unanswered socket, and never the end of the process.
+  const server = createServer((req, res) => {
+    handle(req, res).catch((err) => {
+      console.error(`Request failed: ${req.method} ${req.url}`, err);
+      try {
+        if (res.headersSent) return void res.end();
+        res.writeHead(500, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "internal error" }));
+      } catch {
+        res.destroy();
+      }
+    });
   });
   server.listen(port);
   return server;

@@ -2,6 +2,11 @@ name: Deploy
 
 on:
   workflow_dispatch:
+    inputs:
+      sha:
+        description: "A commit on main to deploy instead of the newest: how a deploy is rolled back."
+        required: false
+        default: ""
 
 jobs:
   verify:
@@ -13,10 +18,13 @@ jobs:
     steps:
       - name: Deploy adapter stack to ENS stack server
         uses: appleboy/ssh-action@v1
+        env:
+          DEPLOY_SHA: ${{ inputs.sha || github.sha }}
         with:
           host: ${{ vars.DEPLOY_HOST }}
           username: ${{ vars.DEPLOY_USER }}
           key: ${{ secrets.DEPLOY_SSH_KEY }}
+          envs: DEPLOY_SHA
           command_timeout: 30m
           script_stop: true
           script: |
@@ -25,52 +33,84 @@ jobs:
 
             echo "========== DEPLOY START =========="
             cd /srv/adapter
+            echo "$DEPLOY_SHA" | grep -Eq '^[0-9a-f]{7,40}$' || { echo "ERROR: not a commit: $DEPLOY_SHA"; exit 1; }
 
-            # Every indexer instance the box has enabled. Ports: sepolia 8788, mainnet 8789, base 8790,
-            # robinhood 8791, and the hub (the mainnets in one process, adapterscan.com) 8792.
+            # The instances the box has enabled, the testnet first: it takes the new code before
+            # the mainnets do, and a restart that fails there stops the deploy with the hub untouched.
             SERVICES=""
-            for NET in sepolia robinhood base mainnet hub; do
+            for NET in sepolia hub; do
               if sudo systemctl is-enabled "adapter-indexer@$NET" >/dev/null 2>&1; then
                 SERVICES="$SERVICES adapter-indexer@$NET"
               fi
             done
 
+            # npm ci empties node_modules before it fills it, under a running process. It runs
+            # only when the lockfile changed since the install that is there.
+            deps() {
+              want=$(sha256sum package-lock.json | cut -d" " -f1)
+              if [ -d node_modules ] && [ "$(cat node_modules/.lock-sha256 2>/dev/null)" = "$want" ]; then
+                echo "  dependencies unchanged"
+              else
+                npm ci --no-audit --no-fund 2>&1 | tail -2
+                echo "$want" > node_modules/.lock-sha256
+              fi
+            }
+
             echo "--- Git pull ---"
+            BEFORE=$(git rev-parse HEAD)
             echo "  before: $(git rev-parse --short HEAD)"
             git fetch origin main
-            git reset --hard "${{ github.sha }}"
+            git merge-base --is-ancestor "$DEPLOY_SHA" origin/main || { echo "ERROR: $DEPLOY_SHA is not on main"; exit 1; }
+
+            # The app is built beside the one being served and swapped in whole: a build empties
+            # its dist first, and a build that fails must leave the site as it was.
+            echo "--- app install + build (in app.build, from $DEPLOY_SHA) ---"
+            mkdir -p app.build
+            find app.build -mindepth 1 -maxdepth 1 ! -name node_modules -exec rm -rf {} +
+            git archive "$DEPLOY_SHA" app | tar -x -C app.build --strip-components=1
+            (cd app.build && deps && VITE_SEPOLIA_API=/api npm run build 2>&1 | tail -5)
+            test -f app.build/dist/index.html
+
+            git reset --hard "$DEPLOY_SHA"
             echo "  after:  $(git rev-parse --short HEAD)"
             git rev-parse --short HEAD > REVISION
+            echo "  to go back: run Deploy with sha $BEFORE"
 
             echo "--- indexer install ---"
-            cd indexer
-            npm ci --no-audit --no-fund 2>&1 | tail -2
+            (cd indexer && deps)
 
-            echo "--- app install + build ---"
-            cd ../app
-            npm ci --no-audit --no-fund 2>&1 | tail -2
-            VITE_SEPOLIA_API=/api npm run build 2>&1 | tail -5
+            echo "--- app swap ---"
+            rm -rf app/dist.new app/dist.old
+            cp -a app.build/dist app/dist.new
+            if [ -d app/dist ]; then mv app/dist app/dist.old; fi
+            mv app/dist.new app/dist
+            rm -rf app/dist.old
 
+            # One instance at a time: restarted, answering, and saying it is well (/api/health,
+            # 503 with the reasons when it isn't) before the next one is touched.
             for SERVICE in $SERVICES; do
-              echo "--- Restarting $SERVICE ---"
+              case "$SERVICE" in *sepolia) PORT=8788;; *hub) PORT=8792;; esac
+              echo "--- Restarting $SERVICE (a restart replays the chain; allow up to 3 minutes) ---"
               sudo systemctl restart "$SERVICE"
-            done
-
-            echo "--- Health check (a restart replays the chain; allow up to 2 minutes) ---"
-            for SERVICE in $SERVICES; do
-              case "$SERVICE" in *sepolia) PORT=8788;; *mainnet) PORT=8789;; *base) PORT=8790;; *robinhood) PORT=8791;; *hub) PORT=8792;; esac
               ok=""
-              for i in $(seq 1 24); do
+              for i in $(seq 1 36); do
+                sleep 5
                 status=$(sudo systemctl is-active "$SERVICE" || true)
                 if [ "$status" = "failed" ]; then break; fi
-                if curl -fsS "http://127.0.0.1:$PORT/api/overview" 2>/dev/null; then ok=1; echo; break; fi
-                sleep 5
+                code=$(curl -s -o /tmp/adapter-health.json -w "%{http_code}" "http://127.0.0.1:$PORT/api/health" || true)
+                if [ "$code" = "200" ]; then ok=1; break; fi
+                # A commit from before /api/health (a roll back that far): answering is the most it can say.
+                if [ "$code" = "404" ] && curl -fsS -o /dev/null "http://127.0.0.1:$PORT/api/overview"; then ok=1; break; fi
               done
               if [ -z "$ok" ]; then
-                echo "  ERROR: $SERVICE ($status) did not answer on :$PORT"
-                sudo journalctl -u "$SERVICE" -n 30 --no-pager
+                echo "  ERROR: $SERVICE ($status) is not well on :$PORT (health answered ${code:-nothing})"
+                cat /tmp/adapter-health.json 2>/dev/null || true
+                echo
+                sudo journalctl -u "$SERVICE" -n 40 --no-pager
+                echo "  to go back: run Deploy with sha $BEFORE"
                 exit 1
               fi
-              echo "  $SERVICE: active, answering on :$PORT"
+              echo "  $SERVICE: well on :$PORT"
+              cat /tmp/adapter-health.json; echo
             done
             echo "========== DEPLOY COMPLETE =========="

@@ -103,10 +103,19 @@ for days, Ethereum's catch-up needs a `MAINNET_RPC_URL` with archive access.
 A deploy is started by hand: run the Deploy workflow (`.github/workflows/deploy.yml`,
 `workflow_dispatch`) on `main`. A push only runs the checks (`verify.yml`), which the deploy
 runs again first. It then does this:
-ssh in as `deploy`, pull, `npm ci` + build, restart the indexer instances
-(allowed passwordlessly via `/etc/sudoers.d/adapter`), health-check the APIs.
-Repo settings carry `DEPLOY_HOST` / `DEPLOY_USER` (variables) and
-`DEPLOY_SSH_KEY` (secret) — same key as the ens8004 repo.
+ssh in as `deploy`, build the app beside the one being served (`/srv/adapter/app.build`) and
+swap it in whole, `npm ci` only where a lockfile changed, then restart the indexer instances
+one at a time, the testnet first (allowed passwordlessly via `/etc/sudoers.d/adapter`). Each
+must answer `/api/health` with 200 before the next is touched; a deploy that fails there stops,
+and prints the commit to go back to.
+To roll back, run Deploy again with that commit in the `sha` box.
+
+## Health
+
+`/api/health` answers 200 when all is well and 503 with the reasons when it isn't: a chain that
+could not start, a poll overdue, a first sync that won't finish, the request allowance spent,
+the collection watcher failing six scans in a row, the heap near its limit, the disk over 90%.
+The deploy asks it after each restart. Nothing outside the box asks it yet.
 
 ## RPC spending boundaries and stored-data-only operation
 

@@ -39,6 +39,8 @@ export interface ChainStatus {
   /** When a poll last succeeded, unix ms. */
   lastSyncAt: number | null;
   error: string | null;
+  /** The collection watcher's record: when a scan last finished, and how many have failed in a row since. */
+  watcher?: LoopHealth;
   rpcBudget?: ReturnType<RpcBudget["snapshot"]>;
   enrichmentMode?: "off" | "events" | "bulk";
 }
@@ -65,6 +67,17 @@ export interface RuntimeOptions extends ChainInfo {
   tokensMs?: number;
   tokenCalls?: number;
 }
+
+export interface LoopHealth {
+  lastOkAt: number | null;
+  failures: number;
+  error: string | null;
+}
+
+/** A first sync still going after this long is a problem someone should hear about. */
+const SYNC_GRACE_MS = 15 * 60_000;
+/** This many watcher scans failed in a row (half an hour of rounds) is one too. */
+const WATCH_FAILURES = 6;
 
 /** A poll this many intervals overdue makes the chain "stalled". */
 const STALL_POLLS = 5;
@@ -94,6 +107,8 @@ export class ChainRuntime implements ChainInfo {
   private lastSyncAt: number | null = null;
   private error: string | null = null;
   private dating = false;
+  private readonly bootedAt = Date.now();
+  private readonly watch: LoopHealth = { lastOkAt: null, failures: 0, error: null };
   private stopped = true;
   private checked = false;
   private readonly enrichmentMode: "off" | "events" | "bulk";
@@ -158,7 +173,25 @@ export class ChainRuntime implements ChainInfo {
       head: this.head?.toString() ?? null,
       lastSyncAt: this.lastSyncAt,
       error: this.error,
+      ...(this.watcher && this.enrichmentMode !== "off" ? { watcher: { ...this.watch } } : {}),
     };
+  }
+
+  /**
+   * What is wrong with this chain, in plain lines; empty when nothing is. The health endpoint's
+   * answer (server.ts), so a monitor hears it before a visitor does. A chain switched off on
+   * purpose (offline) is not a problem; one whose request allowance ran out is.
+   */
+  problems(now = Date.now()): string[] {
+    if (this.offline) return [];
+    const out: string[] = [];
+    const s = this.status();
+    const minutes = (ms: number) => Math.round(ms / 60_000);
+    if (s.state === "stalled") out.push(`no good poll for ${minutes(now - (this.lastSyncAt ?? now))} minutes${this.error ? `: ${this.error}` : ""}`);
+    else if (s.state === "paused") out.push(s.rpcBudget?.expired ? "RPC reads are past their end date; serving stored data" : "the RPC request allowance is spent; serving stored data");
+    else if (s.state === "syncing" && now - this.bootedAt > SYNC_GRACE_MS) out.push(`the first sync hasn't finished after ${minutes(now - this.bootedAt)} minutes${this.error ? `: ${this.error}` : ""}`);
+    if (this.watch.failures >= WATCH_FAILURES) out.push(`the collection watcher has failed ${this.watch.failures} scans in a row: ${this.watch.error}`);
+    return out;
   }
 
   /** Start everything: the first sync (in the background), then the poller, the worker and the watcher. */
@@ -311,7 +344,12 @@ export class ChainRuntime implements ChainInfo {
       const d = await withRpcWorkload("enrichment", "watcher", () => this.watcher!.scan(this.ingester!.next - 1n));
       if (d.holders.size + d.cards.size + d.contracts.size > 0) this.say(`Watch: ${d.holders.size} holders, ${d.cards.size} cards, ${d.contracts.size} contracts to read again`);
       this.views.mark(d);
+      this.watch.lastOkAt = Date.now();
+      this.watch.failures = 0;
+      this.watch.error = null;
     } catch (e) {
+      this.watch.failures++;
+      this.watch.error = firstLine(e);
       this.say(`Watch scan failed, retrying next round: ${firstLine(e)}`);
     } finally {
       this.scanning = false;

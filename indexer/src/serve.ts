@@ -121,6 +121,7 @@ async function main() {
     maintenance: { daily: Number(process.env.RPC_MAINTENANCE_DAILY_LIMIT ?? 0), minute: Number(process.env.RPC_MAINTENANCE_MINUTE_LIMIT ?? 0) },
   }, process.env.RPC_READS_UNTIL ? Date.parse(process.env.RPC_READS_UNTIL) : undefined, Number(process.env.RPC_MIN_GAP_MS ?? 0));
   const chains: ChainRuntime[] = [];
+  const failed: { slug: string; error: string }[] = [];
   for (const name of names) {
     const net = NETWORKS[name];
     if (net.fromBlock === null) {
@@ -129,12 +130,22 @@ async function main() {
       console.log(`[${name}] not indexed yet: no cutover block. ${fix}`);
       continue;
     }
-    chains.push(await boot(name, net.fromBlock, dataDir, budget));
+    try {
+      chains.push(await boot(name, net.fromBlock, dataDir, budget));
+    } catch (e) {
+      // One chain's file being locked, mismatched or unreadable is that chain's problem: the
+      // others serve, and the health answer names this one until someone fixes it.
+      if (!several) throw e;
+      const error = e instanceof Error ? e.message.split("\n")[0] : String(e);
+      console.error(`[${name}] COULD NOT START, serving without it: ${error}`);
+      console.error(e);
+      failed.push({ slug: name, error });
+    }
   }
-  if (chains.length === 0) throw new Error(`none of ${names.join(", ")} can be indexed yet`);
+  if (chains.length === 0) throw new Error(`none of ${names.join(", ")} can be indexed${failed.length ? `: ${failed.map((f) => `${f.slug} (${f.error})`).join("; ")}` : " yet"}`);
 
   const port = several ? HUB_PORT : NETWORKS[names[0]].port;
-  startServer(chains, port);
+  startServer(chains, port, { failed, dataDir });
   console.log(`API + UI for ${chains.map((c) => c.slug).join(", ")} on http://127.0.0.1:${port}`);
 }
 
@@ -196,6 +207,17 @@ async function preflight(client: ReturnType<typeof createPublicClient>, chainId:
   const actual = BigInt(await client.getChainId());
   if (actual !== chainId) throw new Error(`Configured RPC is chain ${actual}, not ${chainId}. Fix the *_RPC_URL in /etc/adapter.env.`);
 }
+
+// A promise nobody caught (a timer's work, a fire-and-forget read) is logged and the process
+// carries on: one failed background step is not a reason to stop serving three chains. An
+// exception nobody caught leaves state unknown, so that one is logged and the process restarts.
+process.on("unhandledRejection", (reason) => {
+  console.error("Unhandled rejection (carrying on):", reason);
+});
+process.on("uncaughtException", (err) => {
+  console.error("Uncaught exception (exiting for a clean restart):", err);
+  process.exit(1);
+});
 
 main().catch((err) => {
   console.error(err);

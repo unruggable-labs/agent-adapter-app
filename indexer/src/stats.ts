@@ -151,7 +151,8 @@ export function fill(points: Point[], bucket: Bucket, window: Window): Point[] {
   const out: Point[] = [];
   let d = startOfBucket(new Date(window.from * 1000), bucket);
   const end = new Date(window.to * 1000);
-  while (d < end) {
+  // windowFrom keeps a window to years, not millennia; this is the second lock on the same door.
+  while (d < end && out.length < MAX_BUCKETS) {
     const key = d.toISOString().slice(0, 10);
     out.push({ t: key, v: have.get(key) ?? 0 });
     d = next(d, bucket);
@@ -352,7 +353,16 @@ export function projectsCsv(rows: ProjectRow[]): string {
 
 /** Parse a window from query parameters: `from` and `to` as unix seconds; defaults to the last 30 days. */
 export function windowFrom(p: URLSearchParams, now = Math.floor(Date.now() / 1000)): Window {
-  const to = Number(p.get("to")) || now;
-  const from = Number(p.get("from")) || to - 30 * 86400;
+  // Kept between the first chain we could index and tomorrow: a series makes a point per bucket
+  // in the window, so a window to the year 250000 was one request filling the heap.
+  const clamp = (n: number) => Math.min(Math.max(Math.floor(n), EARLIEST), now + 86400);
+  const asked = (key: string) => { const n = Number(p.get(key)); return Number.isFinite(n) && n > 0 ? clamp(n) : null; };
+  const to = asked("to") ?? now;
+  const from = asked("from") ?? to - 30 * 86400;
   return { from: Math.min(from, to - 1), to };
 }
+
+/** 1 Jan 2015, before any chain here had a block worth counting. */
+const EARLIEST = 1_420_070_400;
+/** The most points a series fills: 20 years of days. */
+const MAX_BUCKETS = 7_500;
