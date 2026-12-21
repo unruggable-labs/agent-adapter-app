@@ -35,12 +35,13 @@ function viewerOf(id: Identity, address: string) {
   return v && v.address === address.toLowerCase() ? v : null;
 }
 
-export function IdentityPage({ ubid }: { ubid: string }) {
+export function IdentityPage({ ubid, tab }: { ubid: string; tab: Tab }) {
   const { overview, navigate, signer } = useApp();
   // This one identity, from the indexer, re-fetched on every poll and after every write. Asked
   // as the connected wallet, so the answer says what that wallet has said about it.
   const { data: id, status, error } = useLive(() => api.identity(ubid, signer?.address), [ubid, signer?.address]);
-  const [tab, setTab] = useState<Tab>("profile");
+  // The tab is in the path (/identity/<ubid>/history), so a link can open on the history and Back steps between the two.
+  const setTab = (t: Tab) => navigate(`/identity/${ubid}${t === "history" ? "/history" : ""}`);
 
   // "not found" is only true once the indexer has actually answered - on a deep link the first
   // render has nothing yet, and claiming the UBID doesn't exist would be a lie.
@@ -121,7 +122,7 @@ export function IdentityPage({ ubid }: { ubid: string }) {
           </div>
           {(counts.reviews > id.reputation.reviews.length || counts.interactions > id.reputation.interactions.length) && (
             <p className="t3 small" style={{ margin: "0 0 10px" }}>
-              Showing the newest {id.reputation.reviews.length + id.reputation.interactions.length}. Every statement is in the History tab.
+              Showing the newest {id.reputation.reviews.length + id.reputation.interactions.length}. Every statement is in the <a href={`/identity/${id.ubid}/history`} onClick={(e) => { e.preventDefault(); setTab("history"); }}>history</a>.
             </p>
           )}
           {id.reputation.reviews.map((r) => (

@@ -131,7 +131,8 @@ function Shell() {
   }, [theme]);
 
   let page = <IdentitiesPage />;
-  if (route.startsWith("/identity/")) page = <IdentityPage ubid={route.split("/")[2]} />;
+  // /identity/<ubid> is the profile; /identity/<ubid>/history opens on its history, so that can be linked to.
+  if (route.startsWith("/identity/")) page = <IdentityPage ubid={route.split("/")[2]} tab={route.split("/")[3] === "history" ? "history" : "profile"} />;
   else if (route.startsWith("/address/")) page = <AddressPage address={route.split("/")[2]} />;
   else if (route.startsWith("/attestations")) page = <AttestationsPage />;
   else if (route.startsWith("/collections")) page = <CollectionsPage />;

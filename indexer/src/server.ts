@@ -414,7 +414,9 @@ export function startServer(chains: ServedChain[], port: number, opts: ServerOpt
       // A few lines about what the path is about, for a fetch that runs no JavaScript (plain.ts).
       const html = withBody(built, plainBody(scope, url.pathname));
       const pageUrl = `${origin}${url.pathname}`;
-      if ((m = /^\/identity\/(0x[0-9a-fA-F]{64})$/.exec(url.pathname))) {
+      // /identity/<ubid>, and /identity/<ubid>/history: the same profile, opened on its history.
+      if ((m = /^\/identity\/(0x[0-9a-fA-F]{64})(\/history)?$/.exec(url.pathname))) {
+        const onHistory = !!m[2];
         const found = findIdentity(scope, m[1]);
         if (found) {
           const { id } = found;
@@ -430,8 +432,8 @@ export function startServer(chains: ServedChain[], port: number, opts: ServerOpt
             id.agentIds.length ? `ERC-8004 #${id.agentIds.at(-1)}` : "counterfactual claim",
           ];
           return send(200, "text/html", withMeta(html, {
-            title: `${name} · Agent Identity on ${chain} · Adapterscan`,
-            description: `${name} on ${chain}: ${bits.join(", ")}. ${v.card?.description ? v.card.description.slice(0, 140) : "Identity, profiles, and reviews for AI agents."}`,
+            title: `${onHistory ? `History of ${name}` : name} · Agent Identity on ${chain} · Adapterscan`,
+            description: `${onHistory ? `Every event behind ${name} on ${chain}, newest first. ` : ""}${name} on ${chain}: ${bits.join(", ")}. ${v.card?.description ? v.card.description.slice(0, 140) : "Identity, profiles, and reviews for AI agents."}`,
             url: pageUrl,
             image: `${origin}/og/identity/${id.ubid}.png?v=${previewVersion(host, cardOf(found.c), v, await imageData(v.image))}`,
             type: "profile",

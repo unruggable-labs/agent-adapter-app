@@ -29,7 +29,7 @@ const chainList = (scope: Scope[]) => {
 /** The body for a path, or null where there is nothing to say beyond the tags. */
 export function plainBody(scope: Scope[], pathname: string): string | null {
   let m: RegExpExecArray | null;
-  if ((m = /^\/identity\/(0x[0-9a-fA-F]{64})$/.exec(pathname))) return identity(scope, m[1]);
+  if ((m = /^\/identity\/(0x[0-9a-fA-F]{64})(?:\/history)?$/.exec(pathname))) return identity(scope, m[1]);
   if ((m = /^\/address\/(0x[0-9a-fA-F]{40})$/.exec(pathname))) return address(scope, m[1]);
   if ((m = /^\/attestation\/(0x[0-9a-fA-F]{64})$/.exec(pathname))) return attestation(scope, m[1] as Hex);
   if ((m = /^\/collection\/([a-z0-9-]+)\/(0x[0-9a-fA-F]{40})$/.exec(pathname))) return collection(scope, m[1], m[2]);

@@ -362,6 +362,9 @@ describe("plain pages, for a fetch that runs no JavaScript", async () => {
 
   it("says what an identity is, with its chain, and links its JSON", () => {
     const body = plainBody(scope, `/identity/${a.ubid(7n)}`)!;
+    // The same profile opened on its history: /identity/<ubid>/history says the same, and nothing else does.
+    expect(plainBody(scope, `/identity/${a.ubid(7n)}/history`)).toBe(body);
+    expect(plainBody(scope, `/identity/${a.ubid(7n)}/other`)).toBeNull();
     expect(body).toContain('class="plain-page"');
     expect(body).toContain("on robinhood");
     expect(body).toContain("1 star");
