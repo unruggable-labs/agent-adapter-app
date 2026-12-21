@@ -4,7 +4,7 @@ import { ACCOUNT_STANDARDS, ATTESTATION_TYPE_NAMES, AttestationType, Standard, S
 import { shownPicture } from "./pictures.js";
 import type { ListingState, TokenRead } from "./tokens.js";
 import type { IdentityView, ViewReader } from "./views.js";
-import { registrationOf, type CollectionRef, type IdentityOrder, type IdentityRef, type Tables } from "./readmodel.js";
+import { registrationOf, type BoundToken, type CollectionRef, type IdentityOrder, type IdentityRef, type Tables } from "./readmodel.js";
 
 /**
  * The read side as questions, not dumps: a page of identities, the hits for a search box, what
@@ -734,8 +734,18 @@ export function listCollectionTokens(c: ChainScope, raw: string, p: URLSearchPar
   const inv = c.tokens;
   const listing = inv?.listing(address) ?? null;
   if (!inv || !listing) return { items: [], total: 0, offset, limit, listing };
-  const records = new Map<bigint, IdentityState>();
-  for (const id of c.store.identitiesBoundTo(address)) if (id.standard === Standard.ERC721) records.set(id.tokenId, id);
+  // The agent bound to each token: what the list filters, searches and sorts by, and no more.
+  // From the table's columns where there is one - the agents' whole records are read for the
+  // page's tokens only (`record`), not for every agent in the collection on every request.
+  const records = new Map<bigint, BoundToken>();
+  if (c.readModel && (c.readModel.flush(), c.readModel.usable)) {
+    for (const r of c.readModel.boundTokens(address, Standard.ERC721)) records.set(r.tokenId, r);
+  } else {
+    const stars = c.store.starCounts(address);
+    for (const id of c.store.identitiesBoundTo(address)) if (id.standard === Standard.ERC721) {
+      records.set(id.tokenId, { ubid: id.ubid, tokenId: id.tokenId, agentIds: id.agentIds.map(String), text: c.views.searchText(id), name: nameOf(c.views, id), stars: stars.get(id.ubid) ?? 0 });
+    }
+  }
   const holder = p.get("holder")?.toLowerCase();
   const bound = p.get("bound");
   const q = p.get("q")?.trim().toLowerCase();
@@ -745,18 +755,17 @@ export function listCollectionTokens(c: ChainScope, raw: string, p: URLSearchPar
   if (bound === "yes" || bound === "no") ids = ids.filter((t) => records.has(t) === (bound === "yes"));
   if (q) ids = ids.filter((t) => {
     const record = records.get(t);
-    if (numeric !== null) return t.toString() === numeric || !!record?.agentIds.some((a) => a.toString() === numeric);
-    return !!inv.token(address, t)!.name?.toLowerCase().includes(q) || (!!record && matchesText(c.views, record, q));
+    if (numeric !== null) return t.toString() === numeric || !!record?.agentIds.includes(numeric);
+    return !!inv.token(address, t)!.name?.toLowerCase().includes(q) || (!!record && record.text.includes(q));
   });
   if (p.get("sort") === "stars") {
-    const stars = c.store.starCounts(address);
     // A token with a record ranks above one without, even at no stars: -1 is "nothing to star".
-    const of = (t: bigint) => { const r = records.get(t); return r ? stars.get(r.ubid) ?? 0 : -1; };
+    const of = (t: bigint) => records.get(t)?.stars ?? -1;
     ids = [...ids].sort((a, b) => of(b) - of(a)); // stable: equal counts stay in id order
   }
   if (p.get("sort") === "name") {
     // A record's name, else the token's own; a token whose metadata hasn't been read has none yet and trails, in id order.
-    const named = new Map(ids.map((t) => { const r = records.get(t); return [t, r ? nameOf(c.views, r) : inv.token(address, t)!.name]; }));
+    const named = new Map(ids.map((t) => { const r = records.get(t); return [t, r ? r.name : inv.token(address, t)!.name]; }));
     ids = [...ids].sort((a, b) => {
       const x = named.get(a), y = named.get(b);
       return x && y ? byName(x, y) : x ? -1 : y ? 1 : 0;
@@ -767,7 +776,8 @@ export function listCollectionTokens(c: ChainScope, raw: string, p: URLSearchPar
   return {
     items: page.map((t) => {
       const fact = inv.token(address, t)!;
-      const record = records.get(t);
+      const bound = records.get(t);
+      const record = bound ? c.store.identity(bound.ubid) : undefined;
       return { chain: c.slug, address, tokenId: t.toString(), holder: fact.holder, name: fact.name, image: shownPicture(fact.image), identity: record ? viewOf(c, record) : null };
     }),
     total: ids.length, offset, limit, listing,

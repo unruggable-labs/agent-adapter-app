@@ -122,6 +122,18 @@ const STATEMENT_INDEXES: [string, string][] = [
   ["rm_attestations_standard", "standard, block DESC, log_index DESC"],
 ];
 
+export interface BoundToken {
+  ubid: Hex;
+  tokenId: bigint;
+  /** Its ERC-8004 agent ids, as written. */
+  agentIds: string[];
+  /** Its names, lowercased. */
+  text: string;
+  /** What a list calls it. */
+  name: string;
+  stars: number;
+}
+
 export interface CollectionRef {
   address: Address;
   identities: number;
@@ -327,6 +339,17 @@ export class Tables {
          UNION ALL SELECT wallet, ${key}, 2 FROM rm_identities WHERE wallet >= ? AND wallet < ?
        ) GROUP BY a ORDER BY MIN(k * 10 + r) LIMIT ?`,
     ).all(prefix, end, prefix, end, prefix, end, take) as { a: Address }[]).map((r) => r.a);
+  }
+
+  /**
+   * What a collection's list of tokens needs to know of each agent bound to one: which token, what
+   * it is called and searched by, its agent ids and its stars. Columns, not the agents' records:
+   * a list asks this of every agent in the collection to show sixty tokens.
+   */
+  boundTokens(bound: string, standard: number): BoundToken[] {
+    this.flush();
+    return (this.db.prepare("SELECT ubid, token_id, agent_ids, text, name, stars FROM rm_identities WHERE bound = ? AND standard = ?").all(bound, standard) as { ubid: Hex; token_id: string; agent_ids: string; text: string; name: string; stars: number }[])
+      .map((r) => ({ ubid: r.ubid, tokenId: BigInt(`0x${r.token_id}`), agentIds: r.agent_ids.trim() ? r.agent_ids.trim().split(" ") : [], text: r.text, name: r.name, stars: r.stars }));
   }
 
   /** Every identity's UBID, oldest first. */
