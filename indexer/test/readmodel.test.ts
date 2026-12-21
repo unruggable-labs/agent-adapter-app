@@ -6,7 +6,8 @@ import { addressView, collectionView, listAttestations, listCollections, listIde
 import { followHolders, ReadModel } from "../src/readmodel.js";
 import { SqlStore } from "../src/sqlstore.js";
 import { AttestationType, computeAttestationId, computeUbid, Standard } from "../src/ubid.js";
-import { ViewCache } from "../src/views.js";
+import { ViewCache, ViewReader } from "../src/views.js";
+import { AdvisoryStore, SqlAdvisories } from "../src/advisories.js";
 
 const ADAPTER = "0x9fe46736679d2d9a65f0992f2272de9f3c7fa6e0" as Address;
 const ZERO32 = `0x${"00".repeat(32)}` as Hex;
@@ -38,7 +39,8 @@ function chain(slug: string, chainId: bigint, seed: number) {
   const star = (attester: Address, ubid: Hex, data: Hex = "0x01") =>
     apply("Attested", { attester, attestationType: AttestationType.STAR, ubid, attestationId: computeAttestationId(chainId, ADAPTER, attester, ubid, AttestationType.STAR, BigInt(block), ZERO32, data), variant: ZERO32, data });
 
-  const views = new ViewCache(store, {} as PublicClient);
+  // The advisories in the same file as the tables, as a chain's are.
+  const views = new ViewCache(store, {} as PublicClient, {}, new AdvisoryStore(db));
   // Block times that climb with the block, offset per chain so two chains interleave.
   const timeOf = (o: { blockNumber: bigint }) => 1_700_000_000 + Number(o.blockNumber) * 7 + seed;
   const model = new ReadModel(db, store, (id) => views.holder(id), timeOf, (id) => views.searchText(id), () => `${stamp.events}`);
@@ -190,6 +192,32 @@ describe("the registry read from its rows", () => {
     expect(sql.historyOf(a.ubidOf(Standard.ERC721, PUNKS, 123_456n))).toEqual([]);
     expect(sql.counts()).toEqual({ identities: a.store.identities.size, attestations: a.store.attestations.size, agents: 2, dropped: a.store.dropped.length, inertRevocations: 0 });
     expect(sql.isLegacy({ blockNumber: 5n, logIndex: 0 })).toBe(false);
+  });
+});
+
+describe("a view built from the rows", () => {
+  it("is the view the indexing process builds, for every identity: names, holder, card, reputation, flags", () => {
+    const a = chain("alpha", 1n, 1);
+    a.point(address(0xc1), a.tokens[2].boundAddress, a.tokens[2].tokenId);
+    a.views.advisories.write({ txRefs: new Map([[`0x${"ab".repeat(32)}` as Hex, { found: true, at: 5 }]]) });
+    a.model.flush();
+    const reader = new ViewReader(new SqlStore(a.db, a.chainId, ADAPTER), new SqlAdvisories(a.db));
+    let withCards = 0, withHolders = 0;
+    for (const id of a.store.identities.values()) {
+      const mine = a.views.view(id);
+      expect(reader.view(id), id.ubid).toEqual(mine);
+      expect(reader.summary(id), id.ubid).toEqual(a.views.summary(id));
+      expect(reader.searchText(id)).toBe(a.views.searchText(id));
+      expect(reader.advisoryOf(id.ubid)).toEqual(a.views.advisoryOf(id.ubid));
+      if (mine.card) withCards++;
+      if (mine.currentControllerHolder) withHolders++;
+    }
+    // The views carry something to compare.
+    expect(withCards).toBeGreaterThan(3);
+    expect(withHolders).toBeGreaterThan(10);
+    expect(reader.txRef(`0x${"ab".repeat(32)}` as Hex)).toBe("found");
+    expect(reader.txRef(`0x${"cd".repeat(32)}` as Hex)).toBeNull();
+    expect(reader.advisories.contract(PUNKS)).toEqual(a.views.advisories.contract(PUNKS));
   });
 });
 

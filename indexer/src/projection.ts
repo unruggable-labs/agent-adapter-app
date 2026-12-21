@@ -142,6 +142,8 @@ export abstract class StoreView {
   abstract attestationsAbout(ubid: Hex): readonly AttestationRecord[];
   /** The latest wallet-UBID designation an address made; null when it made none or cleared it. */
   abstract designation(address: Address): WalletDesignation | null;
+  /** An ERC-8004 agent as the registry's events left it. */
+  abstract agent(agentId: bigint): AgentState | undefined;
 
   /** Did the older implementation emit this? See upgradeBlock. */
   isLegacy(order: OrderKey): boolean {
@@ -340,6 +342,10 @@ export class ProjectionStore extends StoreView {
 
   designation(address: Address): WalletDesignation | null {
     return this.walletUbid.get(address) ?? null;
+  }
+
+  agent(agentId: bigint): AgentState | undefined {
+    return this.agents.get(agentId);
   }
 
   /** How many times the store has been emptied (reset): a table built from it before then is not this store's. */

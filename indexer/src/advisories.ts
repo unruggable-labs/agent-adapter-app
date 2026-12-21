@@ -89,7 +89,44 @@ class StoredSet<T extends string> extends Set<T> {
 /** Bumped when a stored shape changes. An older set of tables is dropped and read again. */
 const SCHEMA = "1";
 
-export class AdvisoryStore {
+/**
+ * What the worker has read around the identities, to whoever only reads it: the holder of an
+ * identity's controller, a contract's facts, an identity's card, whether a cited transaction
+ * exists. AdvisoryStore answers from memory; SqlAdvisories from the same tables, by key.
+ */
+export interface AdvisoryRead {
+  holder(ubid: Hex): HolderFact | null;
+  contract(address: Address): ContractFacts | null;
+  card(ubid: Hex): CardFact | null;
+  txRef(hash: Hex): TxRefFact | null;
+}
+
+/** The advisories read from the chain's file, a row at a time. Nothing here writes. */
+export class SqlAdvisories implements AdvisoryRead {
+  constructor(private readonly db: DatabaseSync) {}
+
+  holder(ubid: Hex): HolderFact | null {
+    const r = this.db.prepare("SELECT holder, ownerless, at FROM advisory_holders WHERE ubid = ?").get(ubid) as { holder: Address | null; ownerless: number | null; at: number } | undefined;
+    return r ? { holder: r.holder, ownerless: r.ownerless === null ? null : r.ownerless === 1, at: r.at } : null;
+  }
+
+  contract(address: Address): ContractFacts | null {
+    const r = this.db.prepare("SELECT trust_base, name, collection, at FROM advisory_contracts WHERE address = ?").get(address.toLowerCase()) as { trust_base: string | null; name: string | null; collection: string | null; at: number } | undefined;
+    return r ? { trustBase: r.trust_base === null ? null : (JSON.parse(r.trust_base) as TrustBase), name: r.name, collection: r.collection === null ? null : (JSON.parse(r.collection) as Collection), at: r.at } : null;
+  }
+
+  card(ubid: Hex): CardFact | null {
+    const r = this.db.prepare("SELECT key, card, at, sources FROM advisory_cards WHERE ubid = ?").get(ubid) as { key: string; card: string | null; at: number; sources: string | null } | undefined;
+    return r ? { key: r.key, card: r.card === null ? null : (JSON.parse(r.card) as Card), at: r.at, ...(r.sources ? { sources: JSON.parse(r.sources) as CardSources } : {}) } : null;
+  }
+
+  txRef(hash: Hex): TxRefFact | null {
+    const r = this.db.prepare("SELECT found, at FROM advisory_txrefs WHERE hash = ?").get(hash.toLowerCase()) as { found: number; at: number } | undefined;
+    return r ? { found: r.found === 1, at: r.at } : null;
+  }
+}
+
+export class AdvisoryStore implements AdvisoryRead {
   private readonly holders = new Map<Hex, HolderFact>();
   private readonly contracts = new Map<Address, ContractFacts>();
   private readonly cards = new Map<Hex, CardFact>();

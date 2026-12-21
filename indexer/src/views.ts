@@ -1,11 +1,11 @@
 import { withRpcPurpose, withRpcWorkload } from "./rpc-budget.js";
 import type { Address, Hex, PublicClient } from "viem";
-import { AdvisoryStore, type CardFact, type ContractFacts, type HolderFact, type TxRefFact } from "./advisories.js";
+import { AdvisoryStore, type AdvisoryRead, type CardFact, type ContractFacts, type HolderFact, type TxRefFact } from "./advisories.js";
 import { collectionFor, type Collection } from "./collection.js";
 import { cardKey, resolveCardDetails, sameRecord, type Card, contractAnswered } from "./images.js";
 import { contractName, labelsFrom } from "./names.js";
 import { shownPicture, warmPictures } from "./pictures.js";
-import type { IdentityState, ProjectionStore } from "./projection.js";
+import type { IdentityState, ProjectionStore, StoreView } from "./projection.js";
 import { probeTrustBase, type TrustBase } from "./trustbase.js";
 import { SINGLE_OWNER_TOKEN_STANDARDS, Standard, STANDARD_NAMES } from "./ubid.js";
 import type { Dirty } from "./watch.js";
@@ -88,89 +88,18 @@ const HEAVY_PER_CALL = 10;
 
 const firstLine = (e: unknown) => (e instanceof Error ? e.message.split("\n")[0] : String(e));
 
-export class ViewCache {
-  readonly advisories: AdvisoryStore;
-  /** What the collection watcher marked and the worker hasn't read yet: the advisory store's own
-   *  sets, kept in the file, so a restart picks up where this process stopped. */
-  private dirty: Dirty;
-  /** The registry newest first, rebuilt when it grows - the order unread identities are taken in. */
-  private newest: IdentityState[] = [];
-  private inflight = new Set<Hex>();
-  private inflightBatches = 0;
-  /** One bounded foreground lane so an opened older profile needn't wait for a full rebuild. */
-  private requestedCards = new Set<Hex>();
-  private requestedCardBusy = false;
-  private checkingRefs = false;
-  /** Records whose last read the RPC failed, and when to try again. Not stored: a restart tries at once. */
-  private retryAt = new Map<Hex, number>();
-  private timer: ReturnType<typeof setInterval> | null = null;
-  private firstPassDone = false;
-  private initialKeys = new Map<Hex, string>();
-  private readonly startedAt = Date.now();
-  readonly opts: ViewWorkerOptions;
-
+/**
+ * What a page says about an identity, put together from what is stored: the identity, what the
+ * worker has read around it (its holder, its contract, its card), and its reputation. Reading
+ * only - no chain, no worker - over a registry and advisories held in memory or read from the
+ * chain's file, so the process that indexes and a process that only answers requests build the
+ * same view from the same code.
+ */
+export class ViewReader {
   constructor(
-    private readonly store: ProjectionStore,
-    private readonly client: PublicClient,
-    opts: Partial<ViewWorkerOptions> = {},
-    advisories?: AdvisoryStore,
-  ) {
-    this.opts = { eventOnly: false, canReadRpc: () => true, concurrency: 2, batch: 100, gapMs: 250, staleMs: 24 * 60 * 60_000, missStaleMs: 6 * 60 * 60_000, txRefBatch: 20, retryMs: 2 * 60_000, tickMs: 1000, backfillPerHour: 0, log: () => {}, ...opts };
-    this.advisories = advisories ?? new AdvisoryStore();
-    this.dirty = this.advisories.dirty;
-    if (this.opts.eventOnly) this.initialKeys = new Map([...this.store.identities.values()].map((id) => [id.ubid, cardKey(id)]));
-    for (const id of this.store.identities.values()) if (this.advisories.card(id.ubid)?.card?.agentMetadataPending) this.pendingCards.add(id.ubid);
-    this.multicall = Boolean(client.chain?.contracts?.multicall3?.address);
-  }
-
-  /** Whether holder reads go through Multicall3. Off where the chain has none, or once it failed. */
-  private multicall: boolean;
-
-  /** The ERC-8004 registry the adapter mints on, read from the adapter once it answers; null once it has said it has none. */
-  private registryAddress: Address | null | undefined = undefined;
-  /** Cards stored pending (the registration file couldn't be fetched), with the wait before the next try. */
-  private pendingCards = new Set<Hex>();
-  private pendingWait = new Map<Hex, number>();
-  /** The registry address; null when the adapter answered that it has none; undefined when the RPC didn't answer. */
-  private async registry(): Promise<Address | null | undefined> {
-    if (this.registryAddress !== undefined) return this.registryAddress;
-    try {
-      const a = await withRpcPurpose("registry-address", () => this.client.readContract({ address: this.store.adapter, abi: REGISTRY_ABI, functionName: "identityRegistry" })) as Address;
-      this.registryAddress = a && a !== ZERO_ADDRESS ? a : null;
-    } catch (e) {
-      // An adapter without one answers with a revert: no registry. Anything else is the RPC not
-      // answering - the cards that need it stay incomplete and the next batch asks again.
-      if (contractAnswered(e)) this.registryAddress = null;
-    }
-    return this.registryAddress;
-  }
-
-  /** Start the worker. The tick only matters when the queue has drained: a finished read pumps the next. */
-  start() {
-    if (this.timer) return;
-    // The pictures of what was read before this process started: any without a copy yet get one.
-    // Collections first (few, and on the home page), then the newest records, as the lists show them.
-    const ids = [...this.store.identities.values()].reverse();
-    warmPictures([
-      ...new Set(ids.map((id) => this.advisories.contract(id.boundAddress)?.collection?.image)),
-      ...ids.map((id) => this.advisories.card(id.ubid)?.card?.image),
-    ]);
-    this.timer = setInterval(() => this.pump(), this.opts.tickMs);
-    this.timer.unref?.();
-    if (!this.opts.eventOnly) this.initialKeys = new Map([...this.store.identities.values()].map((id) => [id.ubid, cardKey(id)]));
-    this.pump();
-  }
-
-  stop() {
-    if (this.timer) clearInterval(this.timer);
-    this.timer = null;
-  }
-
-  /** The collection watcher saw these change: read them ahead of everything else. */
-  mark(d: Dirty) {
-    this.advisories.markAll(d);
-    if (this.timer) this.pump();
-  }
+    protected readonly store: StoreView,
+    readonly advisories: AdvisoryRead,
+  ) {}
 
   /** Who holds the controller right now, as far as the worker has read. ACCOUNT needs no read: the address is its own holder. */
   holder(id: IdentityState): Address | null {
@@ -179,7 +108,7 @@ export class ViewCache {
 
   /** What the worker has read about this identity's chain facts, or null before it gets there. */
   advisoryOf(ubid: Hex): Advisory | null {
-    const id = this.store.identities.get(ubid);
+    const id = this.store.identity(ubid);
     const h = this.advisories.holder(ubid);
     const c = id ? this.advisories.contract(id.boundAddress) : null;
     if (!h && !c) return null;
@@ -193,23 +122,12 @@ export class ViewCache {
     };
   }
 
-  /** Enqueue only; API requests still perform no RPC or metadata reads. */
-  requestCardRefresh(id: IdentityState): void {
-    if (this.requestable(id) && this.requestedCards.size < 100 && !this.inflight.has(id.ubid) && this.cardDue(id, Date.now())) this.requestedCards.add(id.ubid);
-  }
-
-  /** Event-only mode reads a viewed record's card where an event would have, where only the
-   *  document needs fetching again, or where the card is out of date. */
-  private requestable(id: IdentityState): boolean {
-    return !this.opts.eventOnly || this.eventEligible(id) || this.httpRefreshEligible(id) || this.cardOutdated(id);
-  }
-
   /**
    * No card yet, or one an earlier version of the reader stored (images.ts CARD_VERSION). It is
    * shown as it is. Nothing sweeps these: a view of the profile queues one read, and the slow
    * backfill takes the rest where it is switched on.
    */
-  private cardOutdated(id: IdentityState): boolean {
+  protected cardOutdated(id: IdentityState): boolean {
     return this.advisories.card(id.ubid)?.key !== cardKey(id);
   }
 
@@ -218,13 +136,12 @@ export class ViewCache {
    * queued or being read now; `waiting` - out of date and not being read (nobody asked, the queue
    * is full, or the RPC allowance is spent).
    */
-  private cardStatus(id: IdentityState): "current" | "updating" | "waiting" {
-    if (!this.cardOutdated(id)) return "current";
-    return this.timer !== null && this.opts.canReadRpc() && (this.requestedCards.has(id.ubid) || this.inflight.has(id.ubid)) ? "updating" : "waiting";
+  protected cardStatus(id: IdentityState): "current" | "updating" | "waiting" {
+    return this.cardOutdated(id) ? "waiting" : "current";
   }
 
   /** The stored card for a record, stale or not. */
-  private cardOf(id: IdentityState): Card | null {
+  protected cardOf(id: IdentityState): Card | null {
     return this.advisories.card(id.ubid)?.card ?? null;
   }
 
@@ -235,10 +152,10 @@ export class ViewCache {
    * it. The wallet is the newest AgentWalletSet, the metadata every MetadataSet's latest value, and
    * `registeredBy` the account the AgentBound names. Null where there is no agent.
    */
-  private registryOf(id: IdentityState): { agentURI: string | null; agentWallet: Address | null; metadata: Map<string, Hex>; registeredBy: Address | null } | null {
+  protected registryOf(id: IdentityState): { agentURI: string | null; agentWallet: Address | null; metadata: Map<string, Hex>; registeredBy: Address | null } | null {
     const live = id.agentIds.at(-1);
     if (live === undefined) return null;
-    const agent = this.store.agents.get(live);
+    const agent = this.store.agent(live);
     return {
       agentURI: agent?.agentURI ?? this.advisories.card(id.ubid)?.sources?.agentUri ?? null,
       agentWallet: agent?.agentWallet ?? null,
@@ -302,6 +219,109 @@ export class ViewCache {
        *  is derived from the binding, as every UBID is (ProjectionStore.upgradeBlock). */
       legacy: this.store.isLegacy(id.created),
     };
+  }
+}
+
+export class ViewCache extends ViewReader {
+  declare readonly advisories: AdvisoryStore;
+  protected declare readonly store: ProjectionStore;
+  /** What the collection watcher marked and the worker hasn't read yet: the advisory store's own
+   *  sets, kept in the file, so a restart picks up where this process stopped. */
+  private dirty: Dirty;
+  /** The registry newest first, rebuilt when it grows - the order unread identities are taken in. */
+  private newest: IdentityState[] = [];
+  private inflight = new Set<Hex>();
+  private inflightBatches = 0;
+  /** One bounded foreground lane so an opened older profile needn't wait for a full rebuild. */
+  private requestedCards = new Set<Hex>();
+  private requestedCardBusy = false;
+  private checkingRefs = false;
+  /** Records whose last read the RPC failed, and when to try again. Not stored: a restart tries at once. */
+  private retryAt = new Map<Hex, number>();
+  private timer: ReturnType<typeof setInterval> | null = null;
+  private firstPassDone = false;
+  private initialKeys = new Map<Hex, string>();
+  private readonly startedAt = Date.now();
+  readonly opts: ViewWorkerOptions;
+
+  constructor(
+    store: ProjectionStore,
+    private readonly client: PublicClient,
+    opts: Partial<ViewWorkerOptions> = {},
+    advisories?: AdvisoryStore,
+  ) {
+    super(store, advisories ?? new AdvisoryStore());
+    this.opts = { eventOnly: false, canReadRpc: () => true, concurrency: 2, batch: 100, gapMs: 250, staleMs: 24 * 60 * 60_000, missStaleMs: 6 * 60 * 60_000, txRefBatch: 20, retryMs: 2 * 60_000, tickMs: 1000, backfillPerHour: 0, log: () => {}, ...opts };
+    this.dirty = this.advisories.dirty;
+    if (this.opts.eventOnly) this.initialKeys = new Map([...this.store.identities.values()].map((id) => [id.ubid, cardKey(id)]));
+    for (const id of this.store.identities.values()) if (this.advisories.card(id.ubid)?.card?.agentMetadataPending) this.pendingCards.add(id.ubid);
+    this.multicall = Boolean(client.chain?.contracts?.multicall3?.address);
+  }
+
+  /** Whether holder reads go through Multicall3. Off where the chain has none, or once it failed. */
+  private multicall: boolean;
+
+  /** The ERC-8004 registry the adapter mints on, read from the adapter once it answers; null once it has said it has none. */
+  private registryAddress: Address | null | undefined = undefined;
+  /** Cards stored pending (the registration file couldn't be fetched), with the wait before the next try. */
+  private pendingCards = new Set<Hex>();
+  private pendingWait = new Map<Hex, number>();
+  /** The registry address; null when the adapter answered that it has none; undefined when the RPC didn't answer. */
+  private async registry(): Promise<Address | null | undefined> {
+    if (this.registryAddress !== undefined) return this.registryAddress;
+    try {
+      const a = await withRpcPurpose("registry-address", () => this.client.readContract({ address: this.store.adapter, abi: REGISTRY_ABI, functionName: "identityRegistry" })) as Address;
+      this.registryAddress = a && a !== ZERO_ADDRESS ? a : null;
+    } catch (e) {
+      // An adapter without one answers with a revert: no registry. Anything else is the RPC not
+      // answering - the cards that need it stay incomplete and the next batch asks again.
+      if (contractAnswered(e)) this.registryAddress = null;
+    }
+    return this.registryAddress;
+  }
+
+  /** Start the worker. The tick only matters when the queue has drained: a finished read pumps the next. */
+  start() {
+    if (this.timer) return;
+    // The pictures of what was read before this process started: any without a copy yet get one.
+    // Collections first (few, and on the home page), then the newest records, as the lists show them.
+    const ids = [...this.store.identities.values()].reverse();
+    warmPictures([
+      ...new Set(ids.map((id) => this.advisories.contract(id.boundAddress)?.collection?.image)),
+      ...ids.map((id) => this.advisories.card(id.ubid)?.card?.image),
+    ]);
+    this.timer = setInterval(() => this.pump(), this.opts.tickMs);
+    this.timer.unref?.();
+    if (!this.opts.eventOnly) this.initialKeys = new Map([...this.store.identities.values()].map((id) => [id.ubid, cardKey(id)]));
+    this.pump();
+  }
+
+  stop() {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+  }
+
+  /** The collection watcher saw these change: read them ahead of everything else. */
+  mark(d: Dirty) {
+    this.advisories.markAll(d);
+    if (this.timer) this.pump();
+  }
+
+  /** As the reader's, and `updating` while this worker has the card queued or in hand. */
+  protected override cardStatus(id: IdentityState): "current" | "updating" | "waiting" {
+    if (!this.cardOutdated(id)) return "current";
+    return this.timer !== null && this.opts.canReadRpc() && (this.requestedCards.has(id.ubid) || this.inflight.has(id.ubid)) ? "updating" : "waiting";
+  }
+
+  /** Enqueue only; API requests still perform no RPC or metadata reads. */
+  requestCardRefresh(id: IdentityState): void {
+    if (this.requestable(id) && this.requestedCards.size < 100 && !this.inflight.has(id.ubid) && this.cardDue(id, Date.now())) this.requestedCards.add(id.ubid);
+  }
+
+  /** Event-only mode reads a viewed record's card where an event would have, where only the
+   *  document needs fetching again, or where the card is out of date. */
+  private requestable(id: IdentityState): boolean {
+    return !this.opts.eventOnly || this.eventEligible(id) || this.httpRefreshEligible(id) || this.cardOutdated(id);
   }
 
   views() {
