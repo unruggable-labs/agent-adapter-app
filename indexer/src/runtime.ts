@@ -7,6 +7,7 @@ import type { OrderKey, ProjectionStore } from "./projection.js";
 import { ViewCache } from "./views.js";
 import { TokenInventory } from "./tokens.js";
 import { CollectionWatcher } from "./watch.js";
+import { followHolders, ReadModel } from "./readmodel.js";
 
 /**
  * One chain, running: its event log and fold, the poller that keeps it synced, the view worker
@@ -81,6 +82,9 @@ const SYNC_GRACE_MS = 15 * 60_000;
 /** This many watcher scans failed in a row (half an hour of rounds) is one too. */
 const WATCH_FAILURES = 6;
 
+/** Rows of the read model checked against the store each minute. */
+const RECONCILE_ROWS = 500;
+
 /** A poll this many intervals overdue makes the chain "stalled". */
 const STALL_POLLS = 5;
 
@@ -99,6 +103,8 @@ export class ChainRuntime implements ChainInfo {
   readonly watcher?: CollectionWatcher;
   /** Every token of the collections records are bound to (tokens.ts), for the collection page's unbound tokens. */
   readonly tokens: TokenInventory;
+  /** The identities as a table in the chain's file, for lists (readmodel.ts). Only where there is a file. */
+  readonly readModel?: ReadModel;
   readonly pollMs: number;
   private readonly tokensMs: number;
   private readonly tokenCalls: number;
@@ -142,6 +148,19 @@ export class ChainRuntime implements ChainInfo {
     // network's SQLite file beside the event log so a restart starts warm.
     this.advisories = new AdvisoryStore(o.log?.connection ?? null);
     this.views = new ViewCache(o.store, o.client, { ...(this.enrichmentMode === "events" ? { eventOnly: true, batch: 10, concurrency: 1, gapMs: 1000, backfillPerHour: o.cardBackfillPerHour ?? 0 } : {}), canReadRpc: () => this.enrichmentMode !== "off" && this.canReadRpc("enrichment"), log: (line) => this.say(line) }, this.advisories);
+    if (o.log?.connection) {
+      const log = o.log;
+      this.readModel = new ReadModel(log.connection, o.store, (id) => this.views.holder(id), (order) => this.timeOf(order), () => {
+        const cp = log.checkpoint();
+        return `${log.count()}:${cp?.number ?? ""}:${cp?.hash ?? ""}`;
+      }, (line) => this.say(line));
+      followHolders(this.advisories, this.readModel);
+      this.readModel.ready();
+      // The backstop: a few hundred rows a minute checked against the store, so a change nothing
+      // reported is found within the hour and said in the log.
+      const check = setInterval(() => { try { this.readModel!.reconcile(RECONCILE_ROWS); } catch (e) { this.say(`Read model: check failed: ${firstLine(e)}`); } }, 60_000);
+      check.unref?.();
+    }
     this.tokensMs = o.tokensMs ?? 30_000;
     // Three calls a round is six a minute: under half of a 12-a-minute enrichment allowance, so cards still get read.
     this.tokenCalls = o.tokenCalls ?? 3;

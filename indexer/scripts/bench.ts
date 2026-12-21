@@ -23,6 +23,7 @@ import { AdvisoryStore, type CardFact, type HolderFact } from "../src/advisories
 import { EventLog, type StoredEvent } from "../src/eventlog.js";
 import { Ingester } from "../src/ingest.js";
 import { ProjectionStore } from "../src/projection.js";
+import { followHolders, ReadModel } from "../src/readmodel.js";
 import { handleApi, type ApiChain } from "../src/service.js";
 import { AttestationType, computeAttestationId, computeUbid, Standard } from "../src/ubid.js";
 import { ViewCache } from "../src/views.js";
@@ -128,12 +129,23 @@ async function measure(path: string): Promise<void> {
   const advisories = new AdvisoryStore(log.connection);
   const views = new ViewCache(store, {} as PublicClient, { eventOnly: true, batch: 10, concurrency: 1 }, advisories);
   row("load the advisories", ms(t2));
-  row("start, in all", ms(t));
+  // The identities table: built on the first start (and after a crash or a reorg), trusted after that.
+  const stamp = () => `${log.count()}:${log.checkpoint()?.number ?? ""}`;
+  const model = () => new ReadModel(log.connection, store, (id) => views.holder(id), (o) => log.blockTimestamp(o.blockNumber), stamp);
+  const t3 = performance.now();
+  model().ready();
+  row("build the identities table (first start only)", ms(t3));
+  const t4 = performance.now();
+  const readModel = model();
+  followHolders(advisories, readModel);
+  readModel.ready();
+  row("check the identities table (every start)", ms(t4));
+  row("start, in all (a start after the first)", `${(performance.now() - t - (t4 - t3)).toFixed(0)} ms`);
   const after = memory();
   row("memory held after start", `${after.heap - before.heap} MB heap, ${after.rss} MB in all`);
 
   // ---- answering: each is one request, alone, on the one thread
-  const chain = { slug: "base", label: "Base", store, views, chainId: CHAIN, adapter: ADAPTER, log, timeOf: (o: { blockNumber: bigint }) => log.blockTimestamp(o.blockNumber), status: () => ({ state: "live", syncedTo: null, head: null, lastSyncAt: null, error: null }) } as unknown as ApiChain;
+  const chain = { slug: "base", label: "Base", store, views, readModel, chainId: CHAIN, adapter: ADAPTER, log, timeOf: (o: { blockNumber: bigint }) => log.blockTimestamp(o.blockNumber), status: () => ({ state: "live", syncedTo: null, head: null, lastSyncAt: null, error: null }) } as unknown as ApiChain;
   const ask = async (label: string, path: string) => {
     await handleApi([chain], path); // once to warm what a running process has warm
     const runs: number[] = [];
@@ -154,6 +166,8 @@ async function measure(path: string): Promise<void> {
   await ask("identities by stars", "identities?sort=stars");
   await ask("identities matching a name", "identities?q=agent%2019");
   await ask("one collection's identities", `identities?bound=${address(1000)}`);
+  await ask("one collection by token id", `identities?bound=${address(1000)}&sort=tokenId`);
+  await ask("minted identities only", "identities?registration=registered");
   await ask("one identity", `identity/${some}`);
   await ask("search, no hit", "search?q=zzz");
   await ask("collections", "collections");

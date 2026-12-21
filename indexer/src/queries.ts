@@ -4,6 +4,7 @@ import { ACCOUNT_STANDARDS, ATTESTATION_TYPE_NAMES, AttestationType, Standard, S
 import { shownPicture } from "./pictures.js";
 import type { ListingState, TokenInventory } from "./tokens.js";
 import type { IdentityView, ViewCache } from "./views.js";
+import { registrationOf, type IdentityOrder, type IdentityRef, type ReadModel } from "./readmodel.js";
 
 /**
  * The read side as questions, not dumps: a page of identities, the hits for a search box, what
@@ -30,6 +31,8 @@ export interface ChainScope {
   views: ViewCache;
   /** Every token of the collections records are bound to, where the chain keeps the lists (tokens.ts). */
   tokens?: TokenInventory;
+  /** The identities as a table, where the chain keeps one (readmodel.ts): lists are asked of it. */
+  readModel?: ReadModel;
   /** When the block an order key points into was made, unix seconds, or null if unknown. */
   timeOf(order: OrderKey): number | null;
 }
@@ -194,7 +197,7 @@ export function findIdentity<C extends ChainScope>(chains: C[], ubid: string): {
 
 /** How an identity exists: an ERC-8004 agent minted, a counterfactual claim, or neither yet. */
 export type Registration = "registered" | "counterfactual" | "unclaimed";
-export const registrationOf = (i: IdentityState): Registration => (i.agentIds.length > 0 ? "registered" : i.claimed ? "counterfactual" : "unclaimed");
+export { registrationOf };
 
 /** A page of identities, newest first. Filters: standard (names, comma-separated), registration
  *  (registered, counterfactual, unclaimed, comma-separated), bound, tokenId, q. `sort=stars` puts
@@ -214,6 +217,44 @@ export function listIdentities(chains: ChainScope[], p: URLSearchParams): Page<C
   const q = p.get("q")?.trim().toLowerCase();
   const from = p.has("from") ? Number(p.get("from")) : null;
   const to = p.has("to") ? Number(p.get("to")) : null;
+  const sort = p.get("sort");
+
+  // Asked of the table where every chain keeps one (readmodel.ts): the UBIDs on this page, from
+  // an index, and how many match - not every identity copied, filtered and sorted to find them.
+  // What the table has no column for yet (a text search, a date range, order by name) is worked
+  // out from the store below, as it always was; both give the same list.
+  if (!q && from === null && to === null && sort !== "name" && chains.every((c) => c.readModel)) {
+    for (const c of chains) c.readModel!.flush();
+    if (chains.every((c) => c.readModel!.usable)) {
+      const order: IdentityOrder = sort === "stars" ? "stars" : sort === "tokenId" ? "tokenId" : "newest";
+      const filter = {
+        standards: standards ? Object.entries(STANDARD_NAMES).filter(([, name]) => standards.has(name)).map(([n]) => Number(n)) : undefined,
+        registrations: registrations ? [...registrations] : undefined,
+        bound, holder, wallet, not,
+        tokenId: t ?? undefined,
+      };
+      let total = 0;
+      const several = chains.length > 1;
+      const found: { c: ChainScope; ci: number; i: number; r: IdentityRef }[] = [];
+      chains.forEach((c, ci) => {
+        // One chain: the table skips to the page. Several: each gives its first offset + limit, merged below.
+        const got = several ? c.readModel!.select(filter, order, offset + limit) : c.readModel!.select(filter, order, limit, offset);
+        total += got.total;
+        got.refs.forEach((r, i) => found.push({ c, ci, i, r }));
+      });
+      // Each chain's rows come in order. Across chains they go by block time, as `interleave`
+      // has them, with a chain's own order (and the chains' order) settling a tie.
+      found.sort((a, b) =>
+        (order === "stars" ? b.r.stars - a.r.stars : order === "tokenId" ? (a.r.token < b.r.token ? -1 : a.r.token > b.r.token ? 1 : 0) : 0)
+        || (several ? b.r.time - a.r.time : 0) || a.ci - b.ci || a.i - b.i);
+      const items = (several ? found.slice(offset, offset + limit) : found).flatMap(({ c, r }) => {
+        const id = c.store.identities.get(r.ubid);
+        return id ? [viewOf(c, id)] : [];
+      });
+      return { items, total, offset, limit };
+    }
+  }
+
   const rows = interleave(
     chains,
     (c) => {
@@ -237,7 +278,6 @@ export function listIdentities(chains: ChainScope[], p: URLSearchParams): Page<C
     },
     (i) => i.created,
   );
-  const sort = p.get("sort");
   if (sort === "stars") {
     const stars = new Map(chains.map((c) => [c, c.store.starCounts()]));
     const of = (r: (typeof rows)[number]) => stars.get(r.c)!.get(r.row.ubid) ?? 0;

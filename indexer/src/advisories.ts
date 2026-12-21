@@ -100,6 +100,8 @@ export class AdvisoryStore {
   /** Records whose holder, and nothing else, is to be read again: the one-off reconciliation (rereadHolders). */
   reread: Set<Hex> = new Set();
   private rereadLabel: string | null = null;
+  /** Called inside a write's transaction with the holders it wrote: the read model's rows follow (readmodel.ts). */
+  onHolders: ((holders: Map<Hex, HolderFact>) => void) | null = null;
 
   constructor(private readonly db: DatabaseSync | null = null) {
     if (!db) return;
@@ -192,7 +194,10 @@ export class AdvisoryStore {
     for (const [k, v] of batch.txRefs ?? []) this.txRefs.set(k.toLowerCase() as Hex, v);
     if (batch.watchedTo !== undefined) this.watchCheckpoint = batch.watchedTo;
     const db = this.db;
-    if (!db) return this.mark(batch.marks);
+    if (!db) {
+      if (batch.holders?.size) this.onHolders?.(batch.holders);
+      return this.mark(batch.marks);
+    }
     const json = (v: unknown) => (v === null ? null : JSON.stringify(v));
     db.exec("BEGIN");
     try {
@@ -204,6 +209,7 @@ export class AdvisoryStore {
       for (const [k, v] of batch.cards ?? []) d.run(k, v.key, json(v.card), v.at, json(v.sources ?? null));
       const t = db.prepare("INSERT OR REPLACE INTO advisory_txrefs (hash, found, at) VALUES (?, ?, ?)");
       for (const [k, v] of batch.txRefs ?? []) t.run(k.toLowerCase(), v.found ? 1 : 0, v.at);
+      if (batch.holders?.size) this.onHolders?.(batch.holders);
       this.mark(batch.marks);
       if (batch.watchedTo !== undefined) db.prepare("INSERT OR REPLACE INTO advisory_meta (key, value) VALUES ('watch_checkpoint', ?)").run(batch.watchedTo.toString());
       db.exec("COMMIT");

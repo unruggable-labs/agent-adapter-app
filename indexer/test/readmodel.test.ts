@@ -1,0 +1,149 @@
+import { DatabaseSync } from "node:sqlite";
+import { describe, expect, it } from "vitest";
+import type { Address, Hex, PublicClient } from "viem";
+import { ProjectionStore, type LogEvent } from "../src/projection.js";
+import { listIdentities, type ChainScope } from "../src/queries.js";
+import { followHolders, ReadModel } from "../src/readmodel.js";
+import { AttestationType, computeAttestationId, computeUbid, Standard } from "../src/ubid.js";
+import { ViewCache } from "../src/views.js";
+
+const ADAPTER = "0x9fe46736679d2d9a65f0992f2272de9f3c7fa6e0" as Address;
+const ZERO32 = `0x${"00".repeat(32)}` as Hex;
+const address = (n: number) => `0x${n.toString(16).padStart(40, "0")}` as Address;
+const PUNKS = address(0xa1);
+const KITTIES = address(0xa2);
+const WHALE = address(0xb1);
+
+/**
+ * One chain with a table: a few dozen identities in two collections and some accounts, some
+ * minted, some starred, some held by one address. `plain` is the same chain without the table,
+ * which is how every list was answered before it.
+ */
+function chain(slug: string, chainId: bigint, seed: number) {
+  const store = new ProjectionStore(chainId, ADAPTER);
+  const db = new DatabaseSync(":memory:");
+  let block = 10;
+  const stamp = { events: 0 };
+  const apply = (eventName: string, args: Record<string, unknown>) => {
+    store.apply({ blockNumber: BigInt(block), logIndex: 0, eventName, args, transactionHash: `0x${block.toString(16).padStart(64, "0")}` } as LogEvent);
+    stamp.events++;
+    block += 1 + ((block * seed) % 3);
+  };
+  const ubidOf = (standard: Standard, bound: Address, tokenId: bigint) => computeUbid(chainId, ADAPTER, standard, bound, tokenId);
+  const register = (standard: Standard, bound: Address, tokenId: bigint) =>
+    apply("CounterfactualAgentRegistered", { ubid: ubidOf(standard, bound, tokenId), boundAddress: bound, tokenId, standard, emitter: address(0xee), agentURI: null, metadata: [] });
+  const mint = (bound: Address, tokenId: bigint, agentId: bigint) => apply("AgentBound", { agentId, standard: Standard.ERC721, boundAddress: bound, tokenId, registeredBy: address(0xee) });
+  const star = (attester: Address, ubid: Hex, data: Hex = "0x01") =>
+    apply("Attested", { attester, attestationType: AttestationType.STAR, ubid, attestationId: computeAttestationId(chainId, ADAPTER, attester, ubid, AttestationType.STAR, BigInt(block), ZERO32, data), variant: ZERO32, data });
+
+  const views = new ViewCache(store, {} as PublicClient);
+  // Block times that climb with the block, offset per chain so two chains interleave.
+  const timeOf = (o: { blockNumber: bigint }) => 1_700_000_000 + Number(o.blockNumber) * 7 + seed;
+  const model = new ReadModel(db, store, (id) => views.holder(id), timeOf, () => `${stamp.events}`);
+  followHolders(views.advisories, model);
+
+  for (let t = 0; t < 14; t++) register(Standard.ERC721, t % 3 ? PUNKS : KITTIES, BigInt(seed * 100 + 40 - t * 3));
+  for (let a = 0; a < 4; a++) register(Standard.ACCOUNT, address(0xc0 + a + seed), 0n);
+  mint(PUNKS, BigInt(seed * 100 + 40 - 3), 9001n);
+  mint(KITTIES, BigInt(seed * 100 + 40 - 9), 9002n);
+  const tokens = [...store.identities.values()].filter((i) => i.standard === Standard.ERC721);
+  tokens.forEach((id, i) => { for (let s = 0; s < (i * seed) % 4; s++) star(address(0xd0 + s), id.ubid); });
+  star(address(0xd0), tokens[1].ubid, "0x00"); // and one taken back
+  views.advisories.write({ holders: new Map(tokens.map((id, i) => [id.ubid, { holder: i % 2 ? WHALE : address(0xb2 + i), ownerless: false, at: 1 }])) });
+  model.ready();
+
+  const scope: ChainScope = { slug, label: slug, store, views, timeOf, readModel: model };
+  const plain: ChainScope = { slug, label: slug, store, views, timeOf };
+  return { store, db, views, model, scope, plain, register, mint, star, ubidOf, tokens, stamp };
+}
+
+const QUERIES = [
+  "", "limit=5", "limit=5&offset=5", "limit=7&offset=30", "limit=200",
+  "sort=stars", "sort=stars&limit=6&offset=4", "sort=tokenId", "sort=tokenId&limit=4&offset=9",
+  "standard=ERC721", "standard=ACCOUNT", "standard=ERC721,ACCOUNT", "standard=NOPE",
+  "registration=registered", "registration=counterfactual", "registration=unclaimed", "registration=claimed", "registration=registered,claimed",
+  `bound=${PUNKS}`, `bound=${PUNKS}&sort=stars`, `bound=${PUNKS}&sort=tokenId&limit=3`, `bound=${KITTIES}&registration=registered`,
+  `holder=${WHALE}`, `holder=${WHALE}&limit=3&offset=2`, `holder=${address(0xc1)}`, `wallet=${WHALE}`,
+  "tokenId=140", "tokenId=notanumber", `bound=${PUNKS.toUpperCase().replace("0X", "0x")}`,
+];
+
+function same(scopes: ChainScope[], plains: ChainScope[]) {
+  for (const q of QUERIES) {
+    const fromTable = listIdentities(scopes, new URLSearchParams(q));
+    const fromStore = listIdentities(plains, new URLSearchParams(q));
+    expect(fromTable.total, q).toBe(fromStore.total);
+    expect(fromTable.items.map((i) => `${i.chain}:${i.ubid}`), q).toEqual(fromStore.items.map((i) => `${i.chain}:${i.ubid}`));
+  }
+}
+
+describe("the identities table", () => {
+  it("answers every list the store answers, with the same rows in the same order, on one chain and across two", () => {
+    const a = chain("alpha", 1n, 1);
+    const b = chain("beta", 2n, 2);
+    same([a.scope], [a.plain]);
+    same([b.scope], [b.plain]);
+    same([a.scope, b.scope], [a.plain, b.plain]);
+    same([b.scope, a.scope], [b.plain, a.plain]);
+    // And the lists it has no columns for still come from the store.
+    expect(listIdentities([a.scope], new URLSearchParams("sort=name")).total).toBe(18);
+    expect(listIdentities([a.scope], new URLSearchParams(`q=${PUNKS.slice(0, 12)}`)).total).toBeGreaterThan(0);
+  });
+
+  it("follows the store: a new identity, a mint, a star and a holder read are in the next list", () => {
+    const a = chain("alpha", 1n, 1);
+    a.register(Standard.ERC721, PUNKS, 999n);
+    const fresh = a.ubidOf(Standard.ERC721, PUNKS, 999n);
+    expect(listIdentities([a.scope], new URLSearchParams("limit=1")).items[0].ubid).toBe(fresh);
+    a.mint(PUNKS, 999n, 9100n);
+    for (let s = 0; s < 9; s++) a.star(address(0xf0 + s), fresh);
+    expect(listIdentities([a.scope], new URLSearchParams("sort=stars&limit=1")).items[0].ubid).toBe(fresh);
+    expect(listIdentities([a.scope], new URLSearchParams("registration=registered")).items.map((i) => i.ubid)).toContain(fresh);
+    a.views.advisories.write({ holders: new Map([[fresh, { holder: address(0xb9), ownerless: false, at: 2 }]]) });
+    expect(listIdentities([a.scope], new URLSearchParams(`holder=${address(0xb9)}`)).items.map((i) => i.ubid)).toEqual([fresh]);
+    same([a.scope], [a.plain]);
+    expect(a.model.reconcile(1000)).toBe(0); // nothing went unreported
+  });
+
+  it("is trusted after a restart when it was built from this log, built again when it wasn't, and after the store is emptied", () => {
+    const a = chain("alpha", 1n, 1);
+    const rows = () => (a.db.prepare("SELECT COUNT(*) AS n FROM rm_identities").get() as { n: number }).n;
+    expect(rows()).toBe(18);
+    const lines: string[] = [];
+    const again = () => new ReadModel(a.db, a.store, (id) => a.views.holder(id), a.scope.timeOf, () => `${a.stamp.events}`, (l) => lines.push(l));
+    // The same log: the table stands as it is.
+    again().ready();
+    expect(lines).toEqual([]);
+    // Events the table never saw (the process stopped between an event and its row): built again.
+    a.stamp.events++;
+    again().ready();
+    expect(lines.join()).toContain("18 identities written");
+    // A reorg empties the store and folds a shorter log: the next list is the new store's.
+    const kept = [...a.store.identities.values()].slice(0, 3);
+    a.store.reset();
+    kept.forEach((id, i) => a.store.apply({ blockNumber: BigInt(10 + i), logIndex: 0, eventName: "CounterfactualAgentRegistered", args: { ubid: id.ubid, boundAddress: id.boundAddress, tokenId: id.tokenId, standard: id.standard, emitter: address(0xee), agentURI: null, metadata: [] } } as LogEvent));
+    expect(listIdentities([a.scope], new URLSearchParams("")).total).toBe(3);
+    expect(rows()).toBe(3);
+  });
+
+  it("finds and rewrites a row that differs from the store, and says so", () => {
+    const a = chain("alpha", 1n, 1);
+    const lines: string[] = [];
+    const model = new ReadModel(a.db, a.store, (id) => a.views.holder(id), a.scope.timeOf, () => `${a.stamp.events}`, (l) => lines.push(l));
+    model.ready();
+    a.db.prepare("UPDATE rm_identities SET stars = 99 WHERE ubid = ?").run(a.tokens[0].ubid);
+    a.db.prepare("DELETE FROM rm_identities WHERE ubid = ?").run(a.tokens[1].ubid);
+    expect(model.reconcile(1000)).toBe(2);
+    expect(lines[0]).toContain("2 identity rows differed");
+    expect(model.reconcile(1000)).toBe(0);
+    same([{ ...a.scope, readModel: model }], [a.plain]);
+  });
+
+  it("leaves a list to the store while a row has no block time, rather than order it wrongly", () => {
+    const a = chain("alpha", 1n, 1);
+    const undated: ChainScope = { ...a.scope, timeOf: () => null };
+    const model = new ReadModel(new DatabaseSync(":memory:"), a.store, (id) => a.views.holder(id), () => null, () => "x");
+    model.ready();
+    expect(model.usable).toBe(false);
+    same([{ ...undated, readModel: model }], [{ ...a.plain, timeOf: () => null }]);
+  });
+});

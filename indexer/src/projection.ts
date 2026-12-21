@@ -182,6 +182,18 @@ export class ProjectionStore {
     this.dropped.length = 0;
     this.history.clear();
     this.lastApplied = null;
+    this.touched.clear();
+    this.generation++;
+  }
+
+  /** How many times the store has been emptied (reset): a table built from it before then is not this store's. */
+  generation = 0;
+  private touched = new Set<Hex>();
+  /** The UBIDs events have touched since this was last asked, for whoever keeps a copy of them (readmodel.ts). */
+  drainTouched(): Set<Hex> {
+    const out = this.touched;
+    this.touched = new Set();
+    return out;
   }
 
   apply(ev: LogEvent): void {
@@ -241,6 +253,7 @@ export class ProjectionStore {
 
   private record(ubid: Hex, ev: LogEvent, order: OrderKey, actor: Address | null, effect: string, outcome: HistoryEntry["outcome"] = "applied"): void {
     const key = ubid.toLowerCase() as Hex;
+    this.touched.add(key);
     const list = this.history.get(key) ?? [];
     list.push({ order, transactionHash: ev.transactionHash ?? null, eventName: ev.eventName, actor, effect, outcome, ...(this.isLegacy(order) ? { legacy: true as const } : {}) });
     this.history.set(key, list);
