@@ -140,8 +140,9 @@ credits or dollars. A JSON-RPC batch consumes one allowance unit per member. Fai
 attempts also count. Automatic viem transport retries are disabled.
 
 `RPC_MINUTE_REQUEST_LIMIT` defaults to 120. Both limits apply across the chains and indexer
-processes sharing the data directory. Counters are reserved atomically in `data/rpc-usage.sqlite`
-before network I/O, survive restarts, and the daily allowance resets at midnight UTC. Reaching a
+processes sharing a ledger file. The mainnets count in `data/rpc-usage.sqlite`; the testnet
+instance counts on its own, in `data/rpc-usage-testnet.sqlite`, against its own limits in
+`/etc/adapter.env`. Counters are reserved atomically before network I/O, survive restarts, and the daily allowance resets at midnight UTC. Reaching a
 limit does not delete state or stop the API; subsequent RPC attempts are rejected locally. The
 overview's chain status includes the shared `rpcBudget` counters. This guard covers this indexer,
 not other applications sharing a provider key.

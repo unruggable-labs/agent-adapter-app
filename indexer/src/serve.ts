@@ -116,7 +116,13 @@ async function main() {
   configurePictures(join(dataDir, "pictures")); // our small copy of every picture shown (pictures.ts)
 
   // Fail closed until an operator explicitly sets a spending boundary.
-  const budget = new RpcBudget(join(dataDir, "rpc-usage.sqlite"), Number(process.env.RPC_DAILY_REQUEST_LIMIT ?? 0), Number(process.env.RPC_MINUTE_REQUEST_LIMIT ?? 120), Date.now, {
+  // The request ledger. Processes that share a file share a count, which is what the mainnets
+  // want (one allowance, however many processes index them). The testnet is counted on its own:
+  // it has its own RPC and its own, smaller limits, and when it shared the mainnets' file their
+  // requests were held against those limits - it stopped indexing every afternoon, having made
+  // 2,700 of its 12,000 requests, because the mainnets had made the other 9,800.
+  const ledger = names.every((n) => "testnet" in NETWORKS[n] && NETWORKS[n].testnet) ? "rpc-usage-testnet.sqlite" : "rpc-usage.sqlite";
+  const budget = new RpcBudget(join(dataDir, ledger), Number(process.env.RPC_DAILY_REQUEST_LIMIT ?? 0), Number(process.env.RPC_MINUTE_REQUEST_LIMIT ?? 120), Date.now, {
     enrichment: { daily: Number(process.env.RPC_ENRICHMENT_DAILY_LIMIT ?? 0), minute: Number(process.env.RPC_ENRICHMENT_MINUTE_LIMIT ?? 0) },
     maintenance: { daily: Number(process.env.RPC_MAINTENANCE_DAILY_LIMIT ?? 0), minute: Number(process.env.RPC_MAINTENANCE_MINUTE_LIMIT ?? 0) },
   }, process.env.RPC_READS_UNTIL ? Date.parse(process.env.RPC_READS_UNTIL) : undefined, Number(process.env.RPC_MIN_GAP_MS ?? 0));
