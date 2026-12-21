@@ -9,6 +9,8 @@ import { ChainTag } from "../components/chains";
 import { collectionPath } from "../components/collections";
 
 const BOUND_PAGE = 25;
+/** Rows of each list on the address's answer, and of each page after it (queries.ts ADDRESS_PAGE). */
+const LIST_PAGE = 25;
 /** Everything but ACCOUNT: an address's own identity is shown under Agent, not among what is bound to it. */
 const BOUND_STANDARDS = STANDARD_NAMES.filter((n) => n !== "ACCOUNT");
 import { payloadPreview } from "./Attestations";
@@ -16,8 +18,9 @@ import { payloadPreview } from "./Attestations";
 /**
  * Everything the registry knows about one address: whether it is an agent, which agent it
  * operates (and whether that link is verified both ways), what it holds or controls, what is bound
- * to it, and every statement it has made. One question to the indexer (/api/address), kept live.
- * Read-only; the actions live on the profiles.
+ * to it, and the statements it has made. One question to the indexer (/api/address), kept live:
+ * it answers with the first page of each list and how many there are, and a later page of one
+ * is asked for where lists are paged. Read-only; the actions live on the profiles.
  */
 export function AddressPage({ address }: { address: string }) {
   const { navigate, overview } = useApp();
@@ -31,16 +34,39 @@ export function AddressPage({ address }: { address: string }) {
     [addr, boundOffset, (data?.boundHereTotal ?? 0) > 0],
   );
 
+  // An address can hold hundreds of bound tokens and make thousands of statements. The first page
+  // of each comes with the address; ?held=2, ?named=2 and ?said=2 ask for a later one.
+  const [heldPage, setHeldPage] = usePageParam("held");
+  const [namedPage, setNamedPage] = usePageParam("named");
+  const [saidPage, setSaidPage] = usePageParam("said");
+  const operatesUbid = data?.operates?.identity.ubid;
+  const { data: heldLater } = useLive(
+    () => (isAddress(addr) && heldPage > 0 ? api.identities({ holder: addr, limit: LIST_PAGE, offset: heldPage * LIST_PAGE }) : null),
+    [addr, heldPage],
+  );
+  const { data: namedLater } = useLive(
+    () => (isAddress(addr) && namedPage > 0 ? api.identities({ wallet: addr, not: operatesUbid, limit: LIST_PAGE, offset: namedPage * LIST_PAGE }) : null),
+    [addr, namedPage, operatesUbid],
+  );
+  const { data: saidLater } = useLive(
+    () => (isAddress(addr) && saidPage > 0 ? api.attestations({ attester: addr, limit: LIST_PAGE, offset: saidPage * LIST_PAGE }) : null),
+    [addr, saidPage],
+  );
+
   if (!isAddress(addr)) return <div className="page"><p className="t2">That's not an address.</p></div>;
 
   // On the hub an address can be an agent on more than one chain: each one's own identity.
   const selves = data?.byChain?.flatMap((b) => (b.self ? [b.self] : [])) ?? (data?.self ? [data.self] : []);
   const self = data?.self ?? null;
   const operates = data?.operates ?? null;
-  const namedBy = data?.namedBy ?? [];
-  const holds = data?.holds ?? [];
+  // Page one is the address's own answer; a later page is its own request, null while it loads.
+  const namedBy = namedPage > 0 ? namedLater?.items ?? null : data?.namedBy ?? [];
+  const namedTotal = data?.namedByTotal ?? data?.namedBy.length ?? 0;
+  const holds = heldPage > 0 ? heldLater?.items ?? null : data?.holds ?? [];
+  const holdsTotal = data?.holdsTotal ?? data?.holds.length ?? 0;
   const boundTotal = bound?.total ?? data?.boundHereTotal ?? 0;
-  const rows = data?.statements ?? null;
+  const rows = saidPage > 0 ? saidLater?.items ?? null : data?.statements ?? null;
+  const saidTotal = data ? data.statementsTotal ?? data.statements.length : null;
   // The address on each chain's explorer: the chains it is on, or on the hub before it is on any, every chain the hub follows.
   const onChains = HOME_ID ? [HOME_ID] : data?.chains?.length ? data.chains : (overview?.chains?.map((c) => c.chain) ?? []);
   const explorers = onChains.flatMap((c) => {
@@ -67,8 +93,8 @@ export function AddressPage({ address }: { address: string }) {
       <div className="stat-row" style={{ marginBottom: 18 }}>
         <Stat n={loading ? "…" : self ? "Yes" : "No"} label="is an agent" />
         <Stat n={loading ? "…" : operates ? (operates.verified ? "Yes" : "Claimed") : "No"} label="operating wallet of an agent" />
-        <Stat n={loading ? "…" : holds.length} label={(holds.length === 1 ? "identity" : "identities") + " held or controlled"} />
-        <Stat n={rows ? rows.length : "…"} label={pluralise(rows?.length ?? 0, "statement") + " made"} />
+        <Stat n={loading ? "…" : holdsTotal} label={(holdsTotal === 1 ? "identity" : "identities") + " held or controlled"} />
+        <Stat n={saidTotal ?? "…"} label={pluralise(saidTotal ?? 0, "statement") + " made"} />
       </div>
 
       {!data && status === "error" && <div className="empty">Can't reach the indexer - retrying every few seconds.</div>}
@@ -83,23 +109,33 @@ export function AddressPage({ address }: { address: string }) {
         </Section>
 
         <Section label="Operating wallet">
-          {loading ? <Spinner /> : !operates && namedBy.length === 0 ? (
+          {loading || !namedBy ? <Spinner /> : !operates && namedTotal === 0 ? (
             <p className="t2 small" style={{ margin: 0 }}>This address is not the operating wallet for any known agent.</p>
           ) : (
             <IdentityTable
               rows={[
-                ...(operates ? [{ id: operates.identity, link: (operates.verified ? "both" : "wallet-only") as LinkState }] : []),
+                ...(operates && namedPage === 0 ? [{ id: operates.identity, link: (operates.verified ? "both" : "wallet-only") as LinkState }] : []),
                 ...namedBy.map((id) => ({ id, link: "agent-only" as LinkState })),
               ]}
             />
           )}
+          {namedTotal > LIST_PAGE && (
+            <div className="row" style={{ marginTop: 10, justifyContent: "flex-end" }}>
+              <Pager offset={namedPage * LIST_PAGE} limit={LIST_PAGE} total={namedTotal} onChange={(o) => setNamedPage(o / LIST_PAGE)} />
+            </div>
+          )}
         </Section>
 
-        <Section label={`Holds or controls · ${holds.length} ${holds.length === 1 ? "identity" : "identities"}`}>
-          {loading ? <Spinner /> : holds.length === 0 ? (
+        <Section label={`Holds or controls · ${holdsTotal} ${holdsTotal === 1 ? "identity" : "identities"}`}>
+          {loading || !holds ? <Spinner /> : holdsTotal === 0 ? (
             <p className="t2 small" style={{ margin: 0 }}>No tokens or contracts this address currently controls have agent identities.</p>
           ) : (
             <IdentityTable rows={holds.map((id) => ({ id, note: id.standard <= 4 ? "holds the token" : "owner" }))} />
+          )}
+          {holdsTotal > LIST_PAGE && (
+            <div className="row" style={{ marginTop: 10, justifyContent: "flex-end" }}>
+              <Pager offset={heldPage * LIST_PAGE} limit={LIST_PAGE} total={holdsTotal} onChange={(o) => setHeldPage(o / LIST_PAGE)} />
+            </div>
           )}
         </Section>
 
@@ -118,8 +154,8 @@ export function AddressPage({ address }: { address: string }) {
           </Section>
         )}
 
-        <Section label={`Statements made · ${rows ? plural(rows.length, "statement") : "…"}`}>
-          {!rows ? <Spinner /> : rows.length === 0 ? (
+        <Section label={`Statements made · ${saidTotal === null ? "…" : plural(saidTotal, "statement")}`}>
+          {!rows ? <Spinner /> : saidTotal === 0 ? (
             <p className="t2 small" style={{ margin: 0 }}>This address has not attested to anything.</p>
           ) : (
             <div className="table-scroll">
@@ -141,6 +177,11 @@ export function AddressPage({ address }: { address: string }) {
                   })}
                 </tbody>
               </table>
+            </div>
+          )}
+          {(saidTotal ?? 0) > LIST_PAGE && (
+            <div className="row" style={{ marginTop: 10, justifyContent: "flex-end" }}>
+              <Pager offset={saidPage * LIST_PAGE} limit={LIST_PAGE} total={saidTotal ?? 0} onChange={(o) => setSaidPage(o / LIST_PAGE)} />
             </div>
           )}
         </Section>

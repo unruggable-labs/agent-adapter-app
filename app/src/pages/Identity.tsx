@@ -28,10 +28,18 @@ import { ConnectWalletButton } from "../components/connect";
 
 type Tab = "profile" | "history";
 
+/** What the indexer said this wallet has said about the identity, when it was asked as this wallet.
+ *  The lists in a reputation hold only the newest entries, so they can't answer it for everyone. */
+function viewerOf(id: Identity, address: string) {
+  const v = id.reputation.viewer;
+  return v && v.address === address.toLowerCase() ? v : null;
+}
+
 export function IdentityPage({ ubid }: { ubid: string }) {
-  const { overview, navigate } = useApp();
-  // This one identity, from the indexer, re-fetched on every poll and after every write.
-  const { data: id, status, error } = useLive(() => api.identity(ubid), [ubid]);
+  const { overview, navigate, signer } = useApp();
+  // This one identity, from the indexer, re-fetched on every poll and after every write. Asked
+  // as the connected wallet, so the answer says what that wallet has said about it.
+  const { data: id, status, error } = useLive(() => api.identity(ubid, signer?.address), [ubid, signer?.address]);
   const [tab, setTab] = useState<Tab>("profile");
 
   // "not found" is only true once the indexer has actually answered - on a deep link the first
@@ -50,6 +58,12 @@ export function IdentityPage({ ubid }: { ubid: string }) {
       </div>
     );
   if (!overview) return <ProfileSkeleton />;
+  // How many there are; the lists hold the newest of them. An indexer from before the counts has only the lists.
+  const counts = {
+    ratings: id.reputation.ratingCount ?? id.reputation.ratings.length,
+    reviews: id.reputation.reviewCount ?? id.reputation.reviews.length,
+    interactions: id.reputation.interactionCount ?? id.reputation.interactions.length,
+  };
 
   return (
     <div className="page fade-in">
@@ -100,11 +114,16 @@ export function IdentityPage({ ubid }: { ubid: string }) {
             {/* Stars live on the header button, where the action and the total sit together. */}
             <Stat
               n={id.reputation.ratingAverage === null ? "—" : id.reputation.ratingAverage.toFixed(0)}
-              label={`avg rating · ${plural(id.reputation.ratings.length, "rater")}`}
+              label={`avg rating · ${plural(counts.ratings, "rater")}`}
             />
-            <Stat n={id.reputation.reviews.length} label={pluralise(id.reputation.reviews.length, "review")} />
-            <Stat n={id.reputation.interactions.length} label={pluralise(id.reputation.interactions.length, "transaction")} />
+            <Stat n={counts.reviews} label={pluralise(counts.reviews, "review")} />
+            <Stat n={counts.interactions} label={pluralise(counts.interactions, "transaction")} />
           </div>
+          {(counts.reviews > id.reputation.reviews.length || counts.interactions > id.reputation.interactions.length) && (
+            <p className="t3 small" style={{ margin: "0 0 10px" }}>
+              Showing the newest {id.reputation.reviews.length + id.reputation.interactions.length}. Every statement is in the History tab.
+            </p>
+          )}
           {id.reputation.reviews.map((r) => (
             <div key={r.attestationId} className="review-item">
               <div>{r.score !== null && r.score !== undefined && <span className="num" style={{ marginRight: 8 }}>{r.score}/100</span>}"{r.text}"</div>
@@ -328,7 +347,7 @@ function HistoryPanel({ id }: { id: Identity }) {
     return () => {
       cancelled = true;
     };
-  }, [id.ubid, last, id.reputation.stars, id.reputation.reviews.length, id.reputation.interactions.length, tick]);
+  }, [id.ubid, last, id.reputation.stars, id.reputation.reviewCount ?? id.reputation.reviews.length, id.reputation.interactionCount ?? id.reputation.interactions.length, tick]);
 
   if (error) return <Section label="History"><p className="t2 small" style={{ margin: 0 }}>Couldn't load the history.</p></Section>;
   if (!rows) return <Section label="History"><Spinner /></Section>;
@@ -451,7 +470,7 @@ function ConfirmBanner({ id }: { id: Identity }) {
   const named = Object.entries(id.metadata).some(
     ([k, v]) => (k === "account" || k.startsWith("account[")) && signer !== null && v.toLowerCase().includes(signer.address.slice(2)),
   );
-  const confirmed = id.reputation.confirmedAccounts.some((c) => c.attester === signer?.address);
+  const confirmed = (signer && viewerOf(id, signer.address)?.confirmed) || id.reputation.confirmedAccounts.some((c) => c.attester === signer?.address);
   const adapter = adapterOf(overview, id.chain);
   if (!named || confirmed || !adapter) return null;
 
@@ -547,7 +566,7 @@ export function StarButton({ id }: { id: Identity }) {
   // transaction by several seconds. Hold the new state locally until the indexer agrees,
   // otherwise the spinner would clear onto the old answer.
   const [pending, setPending] = useState<boolean | null>(null);
-  const indexed = !!signer && (id.reputation.starredBy ?? []).includes(signer.address);
+  const indexed = !!signer && (viewerOf(id, signer.address)?.starred ?? (id.reputation.starredBy ?? []).includes(signer.address));
 
   useEffect(() => {
     if (pending !== null && indexed === pending) setPending(null);
@@ -600,7 +619,7 @@ function AttestPanel({ id }: { id: Identity }) {
   const { attest, busy, signer, ready } = useAttest(id);
   // The connected wallet's live rating, if it has one: the slider starts there and the button
   // says "update", because a new rating replaces it rather than adding to it.
-  const mine = signer ? id.reputation.ratings.find((r) => r.attester === signer.address)?.value : undefined;
+  const mine = signer ? (viewerOf(id, signer.address)?.rating ?? id.reputation.ratings.find((r) => r.attester === signer.address)?.value) : undefined;
   const [rating, setRating] = useState(mine ?? 80);
   const [text, setText] = useState("");
   const [reference, setReference] = useState("");

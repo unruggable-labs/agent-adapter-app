@@ -68,6 +68,11 @@ export interface ServerOptions {
   dataDir?: string;
 }
 
+/** URLs in one sitemap file (the protocol allows 50,000), and how long a site's list of them is kept. */
+const SITEMAP_URLS = 40_000;
+const SITEMAP_TTL_MS = 60 * 60_000;
+const sitemaps = new Map<string, { at: number; urls: string[] }>();
+
 /** Disk and heap past these are a problem to hear about while there is still room to act. */
 const DISK_FULL = 0.9;
 const HEAP_FULL = 0.85;
@@ -326,16 +331,33 @@ export function startServer(chains: ChainRuntime[], port: number, opts: ServerOp
       // ---- crawlers' housekeeping
       if (url.pathname === "/llms.txt") return send(200, "text/plain; charset=utf-8", llmsTxt(origin, scope));
       if (url.pathname === "/robots.txt") return send(200, "text/plain", `User-agent: *\nAllow: /\nSitemap: ${origin}/sitemap.xml\n`);
-      if (url.pathname === "/sitemap.xml") {
-        const urls = [
-          "/",
-          "/attestations",
-          "/collections",
-          ...listCollections(scope, new URLSearchParams({ limit: "200" })).items.map((r) => `/collection/${r.chain}/${r.address}`),
-          ...scope.flatMap((c) => [...c.store.identities.keys()].map((u) => `/identity/${u}`)),
-        ];
-        const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.map((u) => `  <url><loc>${origin}${u}</loc></url>`).join("\n")}\n</urlset>\n`;
-        return send(200, "application/xml", xml);
+      // A sitemap holds 50,000 URLs at most, and there is a page per identity: /sitemap.xml is
+      // an index of /sitemap-<n>.xml files of SITEMAP_URLS each, newest identities last. The
+      // paths are worked out once an hour per site, not on every crawl.
+      const part = /^\/sitemap-(\d+)\.xml$/.exec(url.pathname);
+      if (url.pathname === "/sitemap.xml" || part) {
+        const key = scope.map((c) => c.slug).join(",");
+        let paths = sitemaps.get(key);
+        if (!paths || Date.now() - paths.at > SITEMAP_TTL_MS) {
+          paths = { at: Date.now(), urls: [
+            "/",
+            "/attestations",
+            "/collections",
+            ...listCollections(scope, new URLSearchParams({ limit: "200" })).items.map((r) => `/collection/${r.chain}/${r.address}`),
+            ...scope.flatMap((c) => [...c.store.identities.keys()].map((u) => `/identity/${u}`)),
+          ] };
+          sitemaps.set(key, paths);
+        }
+        const files = Math.max(1, Math.ceil(paths.urls.length / SITEMAP_URLS));
+        const headers = { "cache-control": "public, max-age=3600" };
+        if (!part) {
+          const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${Array.from({ length: files }, (_, i) => `  <sitemap><loc>${origin}/sitemap-${i + 1}.xml</loc></sitemap>`).join("\n")}\n</sitemapindex>\n`;
+          return send(200, "application/xml", xml, headers);
+        }
+        const n = Number(part[1]);
+        if (n < 1 || n > files) return send(404, "text/plain", "no such sitemap");
+        const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${paths.urls.slice((n - 1) * SITEMAP_URLS, n * SITEMAP_URLS).map((u) => `  <url><loc>${origin}${u}</loc></url>`).join("\n")}\n</urlset>\n`;
+        return send(200, "application/xml", xml, headers);
       }
 
       // ---- the page shell, with tags for what the path is about

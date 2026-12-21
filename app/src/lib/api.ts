@@ -58,6 +58,13 @@ export interface Reputation {
   reviews: { attester: Address; text: string; score?: number | null; source?: "rating" | "review"; attestationId: Hex; order: Order; reference?: Hex }[];
   interactions: { attester: Address; attestationId: Hex; score: number; reference: Hex; text: string; order: Order }[];
   confirmedAccounts: { attester: Address; verified: boolean }[];
+  /** How many there are in all. The lists above hold the newest of them (100 reviews and
+   *  transactions, 500 addresses; 10 in a list's rows). Older indexers omit the counts. */
+  ratingCount?: number;
+  reviewCount?: number;
+  interactionCount?: number;
+  /** What the address asked about with `?viewer=` has said, whatever the lists hold. */
+  viewer?: { address: Address; starred: boolean; rating: number | null; confirmed: boolean };
 }
 
 export interface Order {
@@ -201,8 +208,13 @@ export interface AddressView {
   /** The agent this address is the operating wallet of, and whether both sides agree. */
   operates: { identity: Identity; verified: boolean } | null;
   /** Agents that name this address as their wallet without the wallet pointing back. */
+  /** The first 25 of each, newest first, with how many there are. Page the rest with
+   *  identities({ wallet, not }), identities({ holder }) and attestations({ attester }). */
   namedBy: Identity[];
+  namedByTotal?: number;
   holds: Identity[];
+  holdsTotal?: number;
+  statementsTotal?: number;
   /** How many identities are bound to this address (a collection's tokens, say). Page them with
    *  identities({ bound }). */
   boundHereTotal: number;
@@ -282,6 +294,11 @@ export interface IdentitiesQuery {
   /** How the identities exist: an ERC-8004 agent minted, a counterfactual claim, or neither yet. */
   registration?: ("registered" | "counterfactual" | "unclaimed" | "claimed")[];
   bound?: string;
+  /** What this address holds or controls (its own account record aside). */
+  holder?: string;
+  /** The records that name this address as their operating wallet; `not` leaves one UBID out. */
+  wallet?: string;
+  not?: string;
   tokenId?: string;
   q?: string;
   /** Newest first unless: the most starred first, the lowest token id, or by name. */
@@ -406,7 +423,8 @@ export const api = {
   overview: () => get<Overview>("/overview"),
   /** A page of identities, newest first. */
   identities: (query: IdentitiesQuery = {}) => get<Page<Identity>>(`/identities${qs(query)}`),
-  identity: (ubid: string) => getOrNotFound<Identity>(`/identity/${ubid}`),
+  /** `viewer`: the connected wallet, so the answer says whether it has starred, rated or confirmed. */
+  identity: (ubid: string, viewer?: string) => getOrNotFound<Identity>(`/identity/${ubid}${viewer ? `?viewer=${viewer}` : ""}`),
   /** A page of collections, the most identities first. */
   collections: (query: CollectionsQuery = {}) => get<Page<CollectionRow>>(`/collections${qs(query)}`),
   /** One contract as a collection on one chain; NotFound when nothing is bound to its tokens there. */

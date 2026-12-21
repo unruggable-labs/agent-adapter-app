@@ -41,11 +41,43 @@ export interface Page<T> {
   limit: number;
 }
 
-export type ChainIdentityView = IdentityView & {
+type Reputation = IdentityView["reputation"];
+type Timed<T extends { order: OrderKey }> = Omit<T, "order"> & { order: OrderKey & { timestamp: number | null } };
+
+/**
+ * An identity's reputation as the API gives it. The figures are exact. The lists are not the
+ * whole of it: an identity can be starred, rated and reviewed by any number of addresses, so each
+ * list is cut to a length (`ROW_LISTS` in a list's rows, `VIEW_LISTS` and `VIEW_ADDRESSES` on the
+ * identity's own answer), the counts say how many there are, and the rest is paged at
+ * `/api/attestations?ubid=<ubid>&type=<type>`. `viewer` answers "have I?" for one address,
+ * whatever the lists hold.
+ */
+export type ReputationView = Pick<Reputation, "stars" | "ratingAverage" | "starredBy" | "ratings" | "confirmedAccounts"> & {
+  /** How many addresses have a live rating. `ratings` may hold fewer. */
+  ratingCount: number;
+  /** How many reviews stand. `reviews` holds the newest, oldest first. */
+  reviewCount: number;
+  /** How many transactions are cited. `interactions` holds the newest. */
+  interactionCount: number;
+  reviews: Timed<Reputation["reviews"][number]>[];
+  interactions: Timed<Reputation["interactions"][number]>[];
+  /** What `?viewer=<address>` has said about this identity; present only when asked. */
+  viewer?: { address: Address; starred: boolean; rating: number | null; confirmed: boolean };
+};
+
+export type ChainIdentityView = Omit<IdentityView, "reputation"> & {
   chain: string;
   created: OrderKey & { timestamp: number | null };
   lastEvent: (NonNullable<IdentityView["lastEvent"]> & { timestamp: number | null }) | null;
+  reputation: ReputationView;
 };
+
+/** Entries of each reputation list in a row of a list: enough for a glance, bounded whatever the identity. */
+const ROW_LISTS = 10;
+/** Reviews and cited transactions on an identity's own answer: the newest of them. */
+export const VIEW_LISTS = 100;
+/** Addresses (who starred, who rated, which accounts confirmed) on an identity's own answer. */
+export const VIEW_ADDRESSES = 500;
 
 const DEFAULT_LIMIT = 25;
 const MAX_LIMIT = 200;
@@ -85,17 +117,39 @@ const names = (p: URLSearchParams, key: string): Set<string> | null => {
   return v ? new Set(v.split(",").map((s) => s.trim()).filter(Boolean)) : null;
 };
 
-/** The full view, saying which chain it is on. */
-export function viewOf(c: ChainScope, id: IdentityState): ChainIdentityView {
+/**
+ * The view, saying which chain it is on. As a row of a list its reputation lists are cut short;
+ * `full` is the identity's own answer, with longer ones and, for `viewer`, what that address has said.
+ */
+export function viewOf(c: ChainScope, id: IdentityState, full: { viewer?: Address } | null = null): ChainIdentityView {
   const v = c.views.view(id);
+  const r = v.reputation;
+  const lists = full ? VIEW_LISTS : ROW_LISTS;
+  const addresses = full ? VIEW_ADDRESSES : ROW_LISTS;
+  const timed = <T extends { order: OrderKey }>(x: T) => ({ ...x, order: { ...x.order, timestamp: c.timeOf(x.order) } });
+  const viewer = full?.viewer;
   return {
     ...v, chain: c.slug,
     created: { ...v.created, timestamp: c.timeOf(v.created) },
     lastEvent: v.lastEvent ? { ...v.lastEvent, timestamp: c.timeOf(v.lastEvent) } : null,
     reputation: {
-      ...v.reputation,
-      reviews: v.reputation.reviews.map((r) => ({ ...r, order: { ...r.order, timestamp: c.timeOf(r.order) } })),
-      interactions: v.reputation.interactions.map((r) => ({ ...r, order: { ...r.order, timestamp: c.timeOf(r.order) } })),
+      stars: r.stars,
+      ratingAverage: r.ratingAverage,
+      ratingCount: r.ratings.length,
+      reviewCount: r.reviews.length,
+      interactionCount: r.interactions.length,
+      starredBy: r.starredBy.slice(-addresses),
+      ratings: r.ratings.slice(-addresses),
+      confirmedAccounts: r.confirmedAccounts.slice(-addresses),
+      // Oldest first, as they always were; the newest when there are more than fit.
+      reviews: r.reviews.slice(-lists).map(timed),
+      interactions: r.interactions.slice(-lists).map(timed),
+      ...(viewer ? { viewer: {
+        address: viewer,
+        starred: r.starredBy.includes(viewer),
+        rating: r.ratings.find((x) => x.attester === viewer)?.value ?? null,
+        confirmed: r.confirmedAccounts.some((x) => x.attester === viewer),
+      } } : {}),
     },
   };
 }
@@ -150,6 +204,11 @@ export function listIdentities(chains: ChainScope[], p: URLSearchParams): Page<C
   const standards = names(p, "standard");
   const registrations = names(p, "registration");
   const bound = p.get("bound")?.toLowerCase();
+  // An address's page, a page at a time: what it holds (its own account record aside - that is
+  // what it is, not what it holds), and the records that name it as their wallet.
+  const holder = p.get("holder")?.toLowerCase();
+  const wallet = p.get("wallet")?.toLowerCase();
+  const not = p.get("not")?.toLowerCase();
   const tokenId = p.get("tokenId");
   const t = tokenId && /^\d+$/.test(tokenId) ? BigInt(tokenId) : null;
   const q = p.get("q")?.trim().toLowerCase();
@@ -162,6 +221,9 @@ export function listIdentities(chains: ChainScope[], p: URLSearchParams): Page<C
       if (standards) ids = ids.filter((i) => standards.has(STANDARD_NAMES[i.standard]));
       if (registrations) ids = ids.filter((i) => registrations.has(registrationOf(i)) || (registrations.has("claimed") && i.claimed));
       if (bound) ids = ids.filter((i) => i.boundAddress === bound);
+      if (holder) ids = ids.filter((i) => i.boundAddress !== holder && c.views.holder(i) === holder);
+      if (wallet) ids = ids.filter((i) => i.agentWallet === wallet);
+      if (not) ids = ids.filter((i) => i.ubid !== not);
       if (t !== null) ids = ids.filter((i) => i.tokenId === t);
       if (from !== null || to !== null) ids = ids.filter((i) => {
         const order = registrations?.has("claimed")
@@ -337,40 +399,64 @@ export function listAttestations(chains: ChainScope[], p: URLSearchParams) {
   return { items: rows.slice(offset, offset + limit).map(({ c, row }) => attestationRow(c, row)), total: rows.length, offset, limit };
 }
 
+/** Rows of each list on an address's answer: its first page. */
+export const ADDRESS_PAGE = 25;
+
 /**
  * Everything the registry knows about one address, on every chain: whether it is an agent, which
- * agent it operates and whether that link is verified both ways, what it holds or controls, how
- * many identities are bound to it (paged separately via listIdentities with `bound`, since a
- * collection can bind thousands), and every statement it has made. `chains` lists the chains it
- * appears on; `self` and `operates` are the first chain's that has one, and `byChain` has each.
+ * agent it operates and whether that link is verified both ways, and the first page of each thing
+ * there can be any number of - what it holds or controls, the records that name it as their
+ * wallet, the statements it has made - newest first, with how many there are in all. An address
+ * can hold hundreds of bound tokens and make thousands of statements (one has made 10,000), so
+ * the rest is paged where lists are paged:
+ *
+ *   holds       /api/identities?holder=<address>
+ *   namedBy     /api/identities?wallet=<address>[&not=<the ubid it operates>]
+ *   bound here  /api/identities?bound=<address>
+ *   statements  /api/attestations?attester=<address>
+ *
+ * `chains` lists the chains it appears on; `self` and `operates` are the first chain's that has
+ * one, and `byChain` has each.
  */
 export function addressView(chains: ChainScope[], raw: string) {
   const a = raw.toLowerCase() as Address;
   const byChain = chains.map((c) => {
-    const ids = [...c.store.identities.values()];
     const w = c.store.resolveWallet(a);
     const operatesId = w?.identity ?? null;
+    let namedBy = 0, holds = 0, boundHere = 0;
+    for (const i of c.store.identities.values()) {
+      if (i.agentWallet === a && i.ubid !== operatesId?.ubid) namedBy++;
+      if (i.boundAddress === a) {
+        if (i.standard !== Standard.ACCOUNT) boundHere++;
+      } else if (c.views.holder(i) === a) holds++;
+    }
     return {
       chain: c.slug,
       self: w?.self ? viewOf(c, w.self) : null,
       operates: operatesId ? { identity: viewOf(c, operatesId), verified: w!.verified } : null,
-      namedBy: ids.filter((i) => i.agentWallet === a && i.ubid !== operatesId?.ubid).map((i) => viewOf(c, i)),
-      holds: ids.filter((i) => c.views.holder(i) === a && i.boundAddress !== a).map((i) => viewOf(c, i)),
-      boundHereTotal: ids.filter((i) => i.boundAddress === a && i.standard !== Standard.ACCOUNT).length,
+      namedBy, holds, boundHere,
     };
   });
-  const statements = interleave(chains, (c) => [...c.store.attestations.values()].filter((s) => s.attester === a), (s) => s.order);
-  const present = new Set(statements.map((s) => s.c.slug));
-  for (const b of byChain) if (b.self || b.operates || b.namedBy.length || b.holds.length || b.boundHereTotal) present.add(b.chain);
+  const first = String(ADDRESS_PAGE);
+  const operates = byChain.find((b) => b.operates)?.operates ?? null;
+  const holds = listIdentities(chains, new URLSearchParams({ holder: a, limit: first }));
+  const namedBy = listIdentities(chains, new URLSearchParams({ wallet: a, limit: first, ...(operates ? { not: operates.identity.ubid } : {}) }));
+  const statements = listAttestations(chains, new URLSearchParams({ attester: a, limit: first }));
+  const present = new Set(statements.items.map((s) => s.chain));
+  if (statements.total > statements.items.length) for (const c of chains) for (const s of c.store.attestations.values()) if (s.attester === a) { present.add(c.slug); break; }
+  for (const b of byChain) if (b.self || b.operates || b.namedBy || b.holds || b.boundHere) present.add(b.chain);
   return {
     address: a,
     chains: chains.map((c) => c.slug).filter((s) => present.has(s)),
     self: byChain.find((b) => b.self)?.self ?? null,
-    operates: byChain.find((b) => b.operates)?.operates ?? null,
-    namedBy: byChain.flatMap((b) => b.namedBy),
-    holds: byChain.flatMap((b) => b.holds),
-    boundHereTotal: byChain.reduce((n, b) => n + b.boundHereTotal, 0),
-    statements: statements.map(({ c, row }) => attestationRow(c, row)),
+    operates,
+    namedBy: namedBy.items,
+    namedByTotal: namedBy.total,
+    holds: holds.items,
+    holdsTotal: holds.total,
+    boundHereTotal: byChain.reduce((n, b) => n + b.boundHere, 0),
+    statements: statements.items,
+    statementsTotal: statements.total,
     byChain: byChain.filter((b) => present.has(b.chain)).map(({ chain, self, operates }) => ({ chain, self, operates })),
   };
 }

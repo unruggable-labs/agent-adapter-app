@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Address, Hex, PublicClient } from "viem";
 import { ProjectionStore, type LogEvent } from "../src/projection.js";
-import { addressView, attestationView, listAttestations, listIdentities, search, viewOf, type ChainScope } from "../src/queries.js";
+import { addressView, attestationView, listAttestations, listIdentities, search, viewOf, VIEW_ADDRESSES, type ChainScope } from "../src/queries.js";
 import { AttestationType, computeAttestationId, computeUbid, Standard } from "../src/ubid.js";
 import { ViewCache } from "../src/views.js";
 
@@ -123,6 +123,60 @@ describe("queries", () => {
     expect(alice.holds.map((i) => i.ubid)).toEqual([UBID7]);
     const punks = addressView(chains, PUNKS);
     expect(punks.boundHereTotal).toBe(2);
+  });
+
+  it("an address with hundreds of holdings and statements answers with a first page of each, how many there are, and where the rest is", () => {
+    const { store, views, chains } = world();
+    const CAROL = "0x90f79bf6eb2c4f870365e785982e1f101e93b906" as Address;
+    // Carol holds 60 bound tokens and has starred each of them.
+    const held: Hex[] = [];
+    for (let t = 100; t < 160; t++) {
+      const ubid = computeUbid(CHAIN, ADAPTER, Standard.ERC721, PUNKS, BigInt(t));
+      held.push(ubid);
+      store.apply(registered(t, ubid, Standard.ERC721, PUNKS, BigInt(t), ALICE));
+    }
+    held.forEach((ubid, i) => store.apply(starred(1000 + i, CAROL, ubid)));
+    views.advisories.write({ holders: new Map(held.map((u) => [u, { holder: CAROL, ownerless: false, at: 1 }])) });
+
+    const carol = addressView(chains, CAROL);
+    expect(carol.holdsTotal).toBe(60);
+    expect(carol.holds).toHaveLength(25);
+    expect(carol.holds[0].ubid).toBe(held.at(-1)); // newest first
+    expect(carol.statementsTotal).toBe(60);
+    expect(carol.statements).toHaveLength(25);
+    expect(carol.namedByTotal).toBe(0);
+    expect(carol.chains).toEqual(["local"]);
+
+    // The rest, where lists are paged.
+    const next = listIdentities(chains, params({ holder: CAROL, limit: "25", offset: "25" }));
+    expect(next.total).toBe(60);
+    expect(next.items[0].ubid).toBe(held.at(-26));
+    expect(listIdentities(chains, params({ holder: CAROL, limit: "25", offset: "50" })).items).toHaveLength(10);
+    expect(listAttestations(chains, params({ attester: CAROL, limit: "25", offset: "50" })).items).toHaveLength(10);
+    // An address is not said to hold its own account record: that is what it is.
+    expect(listIdentities(chains, params({ holder: BOB })).total).toBe(0);
+  });
+
+  it("an identity's reputation lists are cut to a length, with exact counts, and say what one viewer has said", () => {
+    const { store, chains } = world();
+    const fan = (n: number) => `0x${(0xf000 + n).toString(16).padStart(40, "0")}` as Address;
+    for (let n = 0; n < 700; n++) store.apply(starred(10 + n, fan(n), UBID7));
+    const id = store.identities.get(UBID7)!;
+
+    const row = viewOf(chains[0], id);
+    expect(row.reputation.stars).toBe(701); // Bob's, and the 700
+    expect(row.reputation.starredBy).toHaveLength(10);
+
+    const full = viewOf(chains[0], id, {});
+    expect(full.reputation.stars).toBe(701);
+    expect(full.reputation.starredBy).toHaveLength(VIEW_ADDRESSES);
+    expect(full.reputation.viewer).toBeUndefined();
+    expect(full.reputation).toMatchObject({ ratingCount: 0, reviewCount: 0, interactionCount: 0 });
+
+    // The first fan is past the end of the list, and the answer for them is still right.
+    expect(full.reputation.starredBy).not.toContain(fan(0));
+    expect(viewOf(chains[0], id, { viewer: fan(0) }).reputation.viewer).toEqual({ address: fan(0), starred: true, rating: null, confirmed: false });
+    expect(viewOf(chains[0], id, { viewer: ALICE }).reputation.viewer?.starred).toBe(false);
   });
 
   it("pages statements with their targets and filters", () => {

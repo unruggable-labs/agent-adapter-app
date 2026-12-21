@@ -89,9 +89,10 @@ function address(scope: Scope[], raw: string): string {
   if (v.self) lines.push(`It has its own profile: ${name(v.self)}.`);
   if (v.operates) lines.push(`It is the operating wallet of ${name(v.operates.identity)} (${v.operates.verified ? "verified: both sides point at each other" : "claimed by the wallet, not named by the profile"}).`);
   for (const i of v.namedBy) lines.push(`${name(i)} names it as its operating wallet, but it hasn't confirmed.`);
-  if (v.holds.length) lines.push(`It holds the deed to ${plural(v.holds.length, "profile")}: ${v.holds.slice(0, 20).map(name).join(", ")}.`);
+  if (v.holdsTotal) lines.push(`It holds the deed to ${plural(v.holdsTotal, "profile")}: ${v.holds.slice(0, 20).map(name).join(", ")}${v.holdsTotal > 20 ? ` and ${v.holdsTotal - 20} more (${link(`/api/identities?holder=${v.address}`, "all of them")})` : ""}.`);
   if (v.boundHereTotal) lines.push(`${plural(v.boundHereTotal, "profile is", "profiles are")} bound to tokens of this contract.`);
-  if (v.statements.length) lines.push(`It has made ${plural(v.statements.length, "statement")} about agents.`);
+  if (v.namedByTotal > v.namedBy.length) lines.push(`${v.namedByTotal - v.namedBy.length} more name it as their operating wallet.`);
+  if (v.statementsTotal) lines.push(`It has made ${plural(v.statementsTotal, "statement")} about agents (${link(`/api/attestations?attester=${v.address}`, "the list")}).`);
   if (!lines.length) lines.push("Adapterscan knows nothing about this address yet.");
   return page(`<h1>${esc(v.address)}</h1>${lines.map((l) => `<p>${l}</p>`).join("")}${json(`/api/address/${v.address}`)}<p>Who operates it, in short: ${link(`/api/wallet/${v.address}`, `/api/wallet/${v.address}`)}</p>`);
 }
@@ -186,19 +187,19 @@ ${chains}
 ## Ask about a wallet
 
 ${api("wallet/<address>", "who operates this wallet: the profile it's the operating wallet of, and whether that's verified (both sides point at each other). null if nobody claims it.")}
-${api("address/<address>", "everything about an address: its own profile, what it operates, the profiles it holds the deed to, and the statements it has made.")}
+${api("address/<address>", "everything about an address: its own profile, what it operates, and the first 25 of the profiles it holds the deed to (`holds`, `holdsTotal`), the profiles that name it as their wallet (`namedBy`, `namedByTotal`) and the statements it has made (`statements`, `statementsTotal`). The rest: `identities?holder=<address>`, `identities?wallet=<address>`, `attestations?attester=<address>`.")}
 
 ## Ask about an agent
 
 ${api("search?q=<name, UBID, address or token>", "find a profile.")}
 ${api("identity/<ubid>", "one profile: name, card, what it's bound to and who holds that, its operating wallet, and its reputation (stars, ratings, reviews, transaction records). For a registered agent, `registry` is what the ERC-8004 registry holds (agent URI, wallet, metadata, who registered it) and `card.services` is how to reach it, from its registration file. `cardStatus: \"updating\"` means the card is being read again: ask again in a few seconds.")}
-${api("history/<ubid>", "every event behind a profile, in order.")}
+${api("history/<ubid>", "every event behind a profile, in order: the newest 1,000. `limit` for fewer, `offset` to step back from the newest.")}
 ${api("attestations?ubid=<ubid>&limit=25", "the statements made about a profile, newest first.")}
 ${api("attestation/<id>", "one statement, with the fields its id is computed from.")}
 
 ## Lists
 
-${api("identities?limit=25&offset=0", "profiles, newest first. Filters: `q`, `standard`, `registration` (`registered`, `counterfactual` or `unclaimed`), `bound` (a contract), `tokenId`.")}
+${api("identities?limit=25&offset=0", "profiles, newest first. Filters: `q`, `standard`, `registration` (`registered`, `counterfactual` or `unclaimed`), `bound` (a contract), `tokenId`, `holder` (an address: what it holds), `wallet` (an address: the profiles naming it as their wallet).")}
 ${api("attestations?limit=25&offset=0", "statements, newest first. Filters: `type`, `standard`, `attester`, `ubid`.")}
 ${api("collections?limit=25&offset=0", "the collections agent profiles are bound to, the most profiles first: name, picture, counts. `sort=newest` for the newest first, `q` to match a name or address.")}
 ${api("collection/<contract>", "one collection, on each chain it's on. Its profiles: `identities?bound=<contract>`. `listing` says whether all its tokens are listed.")}

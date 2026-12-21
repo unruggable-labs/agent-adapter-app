@@ -212,6 +212,31 @@ describe("one process, several sites", () => {
     expect((await fetch(`${at(well)}//`)).status).toBe(400);
   });
 
+  it("splits the sitemap into an index of files, and answers a viewer and a history limit", async () => {
+    const c = chain("mainnet", 1n, 1000, 1);
+    c.register(1, 1n);
+    c.register(2, 2n);
+    const runtime = new ChainRuntime({ slug: "mainnet", label: "Ethereum", store: c.store, client: quiet, adapter: ADAPTER });
+    const server = startServer([runtime], 0);
+    servers.push(server);
+    await new Promise((r) => server.once("listening", r));
+    const at = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const index = await (await fetch(`${at}/sitemap.xml`)).text();
+    expect(index).toContain("<sitemapindex");
+    expect(index).toContain("/sitemap-1.xml</loc>");
+    const first = await (await fetch(`${at}/sitemap-1.xml`)).text();
+    expect(first).toContain(`/identity/${c.ubid(1n)}</loc>`);
+    expect(first).toContain(`/identity/${c.ubid(2n)}</loc>`);
+    expect((await fetch(`${at}/sitemap-2.xml`)).status).toBe(404);
+
+    const viewed = await (await fetch(`${at}/api/identity/${c.ubid(1n)}?viewer=${ALICE}`)).json();
+    expect(viewed.reputation.viewer).toEqual({ address: ALICE, starred: false, rating: null, confirmed: false });
+    expect(viewed.reputation).toMatchObject({ ratingCount: 0, reviewCount: 0, interactionCount: 0 });
+    expect((await fetch(`${at}/api/identity/${c.ubid(1n)}?viewer=nope`)).status).toBe(400);
+    const trail = await (await fetch(`${at}/api/history/${c.ubid(1n)}?limit=1`)).json();
+    expect(trail).toHaveLength(1);
+  });
+
   it("a chain's own hostname sees that chain alone; any other host sees them all", async () => {
     const a = chain("robinhood", 4663n, 1000, 1);
     const b = chain("base", 8453n, 1000, 2);

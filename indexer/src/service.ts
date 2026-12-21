@@ -10,15 +10,23 @@ import { ATTESTATION_TYPE_NAMES } from "./ubid.js";
  *  It answers for a list of chains - one for a chain's own site, several for the multichain
  *  explorer - and rows say which chain they're on. `?chain=a,b` narrows any request to those.
  *  Subpaths are relative, with their query string:
- *    overview · identities[?limit&offset&standard&registration&bound&tokenId&q] · identity/<ubid> · history/<ubid>
- *    search?q= · address/<addr> · wallet/<addr> · txref/<hash> · attestations[?limit&offset&type&standard&attester&ubid]
+ *    overview · identities[?limit&offset&standard&registration&bound&holder&wallet&not&tokenId&q] · identity/<ubid>[?viewer=<addr>]
+ *    history/<ubid>[?limit&offset] · search?q= · address/<addr> · wallet/<addr> · txref/<hash>
+ *    attestations[?limit&offset&type&standard&attester&ubid]
  *    collections[?limit&offset&q&sort=newest] · collection/<addr> (its tokens: identities?bound=<addr>)
  *    attestation/<id> · stats/overview?from&to · stats/series?metric&bucket&from&to&by&project · stats/projects?...[&format=csv]
  *  `identities` and `attestations` answer a page: { items, total, offset, limit }, 25 rows unless
  *  `limit` says otherwise (at most 200). See queries.ts. They used to answer the whole registry
  *  with no query string; at tens of thousands of records that was one request costing as much as
  *  thousands, so it's a page too now.
+ *  Nothing answers with a list of unbounded length. Where one thing can have any number of others
+ *  - an identity's reviews, an address's holdings and statements - the answer carries the first
+ *  of them and how many there are, and the rest is paged at `identities` or `attestations` with a
+ *  filter (queries.ts: ReputationView, addressView). `history` gives a record's newest 1,000.
  *  `stats/*` is per chain: with several chains it needs `?chain=` to name one. */
+
+/** The most entries of one record's history in an answer. */
+const HISTORY_MAX = 1000;
 
 export interface ApiChain extends ChainScope {
   chainId: bigint;
@@ -124,14 +132,22 @@ export async function handleApi(all: ApiChain[], subpath: string): Promise<ApiRe
     const found = findIdentity(chains, arg);
     if (!found) return { status: 404, body: toJson({ error: "unknown identity", ubid: arg }) };
     found.c.views.requestCardRefresh(found.id);
-    return { status: 200, body: toJson(viewOf(found.c, found.id)) };
+    // `?viewer=<address>`: what that address has said about it, whatever the lists are cut to.
+    const viewer = params.get("viewer");
+    if (viewer !== null && !/^0x[0-9a-fA-F]{40}$/.test(viewer)) return { status: 400, body: toJson({ error: "viewer is not an address", viewer }) };
+    return { status: 200, body: toJson(viewOf(found.c, found.id, { viewer: viewer ? (viewer.toLowerCase() as Address) : undefined })) };
   }
   if (head === "history" && arg) {
     // The audit trail: every event that touched this identity, in log order, dropped and
     // inert ones included. Empty for a UBID nothing has touched.
     const key = arg.toLowerCase() as Hex;
     const c = chains.find((x) => x.store.history.has(key));
-    return { status: 200, body: toJson((c?.store.history.get(key) ?? []).map((h) => ({ ...h, order: { ...h.order, timestamp: c!.timeOf(h.order) } }))) };
+    // In log order, as it always was. The newest `limit` of them (1,000 unless asked for fewer),
+    // and `offset` steps back from the newest, for a record with a longer trail than that.
+    const all = c?.store.history.get(key) ?? [];
+    const limit = Math.min(HISTORY_MAX, Math.max(1, Number.parseInt(params.get("limit") ?? "", 10) || HISTORY_MAX));
+    const end = Math.max(0, all.length - Math.max(0, Number.parseInt(params.get("offset") ?? "", 10) || 0));
+    return { status: 200, body: toJson(all.slice(Math.max(0, end - limit), end).map((h) => ({ ...h, order: { ...h.order, timestamp: c!.timeOf(h.order) } }))) };
   }
   if (head === "wallet" && arg) {
     // An address can be an agent, or operate one, on more than one chain: the first chain that
