@@ -1,0 +1,38 @@
+# The part of an instance that answers requests: adapter-api@sepolia (127.0.0.1:8788) and
+# adapter-api@hub (127.0.0.1:8792). It reads the chains' SQLite files and nothing else - no fold,
+# no worker, no RPC (indexer/src/reader.ts) - so it starts in a second or two and a restart of the
+# indexer beside it (adapter-indexer@%i, which writes the files) is not an outage.
+#
+# Only with ADAPTER_SPLIT=1 in /etc/adapter.env: that moves the indexer off the public port (to
+# the same port + 100) so this can take it. Without it the indexer serves everything, as before,
+# and this unit stays disabled. See deploy/README.md, "Two processes".
+[Unit]
+Description=Adapter %i API (serves the chains' files)
+After=network.target adapter-indexer@%i.service
+
+[Service]
+Type=simple
+User=deploy
+Group=deploy
+WorkingDirectory=/srv/adapter/indexer
+EnvironmentFile=-/etc/adapter.env
+ExecStart=/srv/adapter/indexer/node_modules/.bin/tsx src/serve.ts api %i
+Restart=always
+RestartSec=2
+SuccessExitStatus=143
+LimitNOFILE=65536
+# It holds what a request touches, not the registry: a few hundred MB. Past this something is wrong, and a restart takes two seconds.
+MemoryMax=1500M
+
+# Hardening (mirrors adapter-indexer@.service). It writes the files too: what it asks the worker to read, and the ipfs/ar cache.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/srv/adapter
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+
+[Install]
+WantedBy=multi-user.target

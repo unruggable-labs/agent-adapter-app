@@ -10,7 +10,7 @@ import { llmsTxt, plainBody, withBody } from "./plain.js";
 import { fetchContent } from "./gateway.js";
 import { readPicture } from "./pictures.js";
 import { limitClassOf, limitHeaders, RateLimiter } from "./ratelimit.js";
-import { attestationView, collectionView, findIdentity, listCollections, type CollectionRow } from "./queries.js";
+import { attestationView, collectionView, findIdentity, listCollections, NotReady, type CollectionRow } from "./queries.js";
 import type { ApiChain } from "./service.js";
 import type { ProjectionStore } from "./projection.js";
 import { overview as statsOverview, series as statsSeries } from "./stats.js";
@@ -474,6 +474,8 @@ export function startServer(chains: ServedChain[], port: number, opts: ServerOpt
         image: `${origin}/og/default.png`,
       }));
     } catch (err) {
+      // The tables being rebuilt under a process that only reads them is a pause, not a failure.
+      if (err instanceof NotReady) return send(503, "application/json", JSON.stringify({ error: err.message }), { "retry-after": "5" });
       send(500, "application/json", JSON.stringify({ error: String(err) }));
     }
   };

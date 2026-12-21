@@ -88,29 +88,46 @@ jobs:
 
             # One instance at a time: restarted, answering, and saying it is well (/api/health,
             # 503 with the reasons when it isn't) before the next one is touched.
-            for SERVICE in $SERVICES; do
-              case "$SERVICE" in *sepolia) PORT=8788;; *hub) PORT=8792;; esac
-              echo "--- Restarting $SERVICE (a restart replays the chain; allow up to 3 minutes) ---"
-              sudo systemctl restart "$SERVICE"
+            well() { # service port - wait up to 3 minutes for its health to answer 200
               ok=""
               for i in $(seq 1 36); do
                 sleep 5
-                status=$(sudo systemctl is-active "$SERVICE" || true)
+                status=$(sudo systemctl is-active "$1" || true)
                 if [ "$status" = "failed" ]; then break; fi
-                code=$(curl -s -o /tmp/adapter-health.json -w "%{http_code}" "http://127.0.0.1:$PORT/api/health" || true)
+                code=$(curl -s -o /tmp/adapter-health.json -w "%{http_code}" "http://127.0.0.1:$2/api/health" || true)
                 if [ "$code" = "200" ]; then ok=1; break; fi
                 # A commit from before /api/health (a roll back that far): answering is the most it can say.
-                if [ "$code" = "404" ] && curl -fsS -o /dev/null "http://127.0.0.1:$PORT/api/overview"; then ok=1; break; fi
+                if [ "$code" = "404" ] && curl -fsS -o /dev/null "http://127.0.0.1:$2/api/overview"; then ok=1; break; fi
               done
               if [ -z "$ok" ]; then
-                echo "  ERROR: $SERVICE ($status) is not well on :$PORT (health answered ${code:-nothing})"
+                echo "  ERROR: $1 ($status) is not well on :$2 (health answered ${code:-nothing})"
                 cat /tmp/adapter-health.json 2>/dev/null || true
                 echo
-                sudo journalctl -u "$SERVICE" -n 40 --no-pager
+                sudo journalctl -u "$1" -n 40 --no-pager
                 echo "  to go back: run Deploy with sha $BEFORE"
                 exit 1
               fi
-              echo "  $SERVICE: well on :$PORT"
+              echo "  $1: well on :$2"
               cat /tmp/adapter-health.json; echo
+            }
+            for SERVICE in $SERVICES; do
+              NET=${SERVICE#adapter-indexer@}
+              case "$NET" in sepolia) PORT=8788;; hub) PORT=8792;; esac
+              # Two processes (adapter-api@ enabled, ADAPTER_SPLIT=1): the indexer writes the
+              # chains' files and answers on port + 100; the API reads them on the public port.
+              # The indexer first - the API keeps answering from the files while it restarts -
+              # then the API, which is back in a second or two.
+              if systemctl is-enabled "adapter-api@$NET" >/dev/null 2>&1; then
+                echo "--- Restarting $SERVICE (the API keeps serving; a restart replays the chain, allow up to 3 minutes) ---"
+                sudo systemctl restart "$SERVICE"
+                well "$SERVICE" $((PORT + 100))
+                echo "--- Restarting adapter-api@$NET ---"
+                sudo systemctl restart "adapter-api@$NET"
+                well "adapter-api@$NET" "$PORT"
+              else
+                echo "--- Restarting $SERVICE (a restart replays the chain; allow up to 3 minutes) ---"
+                sudo systemctl restart "$SERVICE"
+                well "$SERVICE" "$PORT"
+              fi
             done
             echo "========== DEPLOY COMPLETE =========="

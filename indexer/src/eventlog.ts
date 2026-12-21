@@ -76,26 +76,34 @@ export class EventLog {
   ) {
     this.chainId = identity.chainId;
     this.adapter = identity.adapter.toLowerCase() as Address;
-    this.db = new DatabaseSync(path);
     // One writer per chain: two processes folding and appending the same log would each rewind
     // the other on a reorg and pay for every poll twice. The lock is taken now and held for the
-    // life of the connection, so a second process stops here and says why.
+    // life of this object, so a second indexer stops here and says why. It is held on a file
+    // beside the log, not on the log itself: a process that only answers requests reads the log's
+    // file while this one writes it (reader.ts), which a lock on the log would forbid.
     if (path !== ":memory:") {
+      this.writerLock = new DatabaseSync(`${path}.writer`);
       try {
-        this.db.exec("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT;");
+        this.writerLock.exec("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT;");
       } catch (e) {
-        this.db.close();
+        this.writerLock.close();
         throw new Error(`${path} is open in another indexer process (${e instanceof Error ? e.message : String(e)}). Run each chain in one process only - on its own or in the hub, not both.`);
       }
     }
+    this.db = new DatabaseSync(path);
+    // A reader in another process may hold the file for the length of a query: wait for it, don't fail.
+    if (path !== ":memory:") this.db.exec("PRAGMA busy_timeout = 10000");
     // A file that turns out to be the wrong one is closed again, so its lock goes with the error.
     try {
       this.init(path, identity);
     } catch (e) {
       this.db.close();
+      this.writerLock?.close();
       throw e;
     }
   }
+
+  private writerLock: DatabaseSync | null = null;
 
   private init(path: string, identity: LogIdentity): void {
     this.db.exec(`
@@ -419,6 +427,8 @@ export class EventLog {
 
   close(): void {
     this.db.close();
+    this.writerLock?.close();
+    this.writerLock = null;
   }
 }
 

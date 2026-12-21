@@ -369,6 +369,8 @@ export class ReadModel extends Tables {
   private undated = 0;
   private cursor = "";
   private generation = -1;
+  /** Whether `ready` has run. Until it has there may be no tables, and it writes every row when it does. */
+  private built = false;
 
   constructor(
     db: DatabaseSync,
@@ -382,15 +384,21 @@ export class ReadModel extends Tables {
     private readonly log: (line: string) => void = () => {},
   ) {
     super(db);
-    const version = (() => {
-      try {
-        return (db.prepare("SELECT value FROM rm_meta WHERE key = 'schema'").get() as { value: string } | undefined)?.value;
-      } catch {
-        return undefined;
-      }
-    })();
-    if (version !== undefined && version !== SCHEMA) db.exec("DROP TABLE IF EXISTS rm_identities; DROP TABLE IF EXISTS rm_attestations; DROP TABLE IF EXISTS rm_history; DROP TABLE IF EXISTS rm_wallets; DROP TABLE IF EXISTS rm_agents; DROP TABLE IF EXISTS rm_meta;");
-    db.exec(`
+  }
+
+  /** Whether the tables in the file are of this shape. Not there at all is "no". */
+  private current(): boolean {
+    try {
+      return (this.db.prepare("SELECT value FROM rm_meta WHERE key = 'schema'").get() as { value: string } | undefined)?.value === SCHEMA;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Make the tables anew, of this shape. Inside the caller's transaction, so nobody reading the file sees them half made. */
+  private create(): void {
+    this.db.exec("DROP TABLE IF EXISTS rm_identities; DROP TABLE IF EXISTS rm_attestations; DROP TABLE IF EXISTS rm_history; DROP TABLE IF EXISTS rm_wallets; DROP TABLE IF EXISTS rm_agents; DROP TABLE IF EXISTS rm_meta;");
+    this.db.exec(`
       CREATE TABLE IF NOT EXISTS rm_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS rm_identities (
         ubid TEXT PRIMARY KEY, created_block INTEGER NOT NULL, created_index INTEGER NOT NULL, created_time INTEGER,
@@ -405,8 +413,7 @@ export class ReadModel extends Tables {
       CREATE TABLE IF NOT EXISTS rm_wallets (address TEXT PRIMARY KEY, designation TEXT NOT NULL) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS rm_agents (agent_id TEXT PRIMARY KEY, state TEXT NOT NULL) WITHOUT ROWID;
     `);
-    db.prepare("INSERT OR REPLACE INTO rm_meta (key, value) VALUES ('schema', ?)").run(SCHEMA);
-    this.index();
+    this.db.prepare("INSERT OR REPLACE INTO rm_meta (key, value) VALUES ('schema', ?)").run(SCHEMA);
   }
 
   private index(): void {
@@ -420,17 +427,25 @@ export class ReadModel extends Tables {
    * again from the store. Either way nothing is left waiting.
    */
   ready(rebuild = false): void {
+    this.built = true;
     this.generation = this.store.generation;
     const stamp = this.logStamp();
-    const stored = (this.db.prepare("SELECT value FROM rm_meta WHERE key = 'log'").get() as { value: string } | undefined)?.value;
-    const rows = (this.db.prepare("SELECT COUNT(*) AS n FROM rm_identities").get() as { n: number }).n;
-    const statements = (this.db.prepare("SELECT COUNT(*) AS n FROM rm_attestations").get() as { n: number }).n;
-    if (!rebuild && stored === stamp && rows === this.store.identities.size && statements === this.store.attestations.size) {
+    const current = this.current();
+    const kept = () => {
+      const stored = (this.db.prepare("SELECT value FROM rm_meta WHERE key = 'log'").get() as { value: string } | undefined)?.value;
+      const rows = (this.db.prepare("SELECT COUNT(*) AS n FROM rm_identities").get() as { n: number }).n;
+      const statements = (this.db.prepare("SELECT COUNT(*) AS n FROM rm_attestations").get() as { n: number }).n;
+      return stored === stamp && rows === this.store.identities.size && statements === this.store.attestations.size;
+    };
+    if (!rebuild && current && kept()) {
       this.store.drainTouched();
     } else {
       const started = Date.now();
+      // One transaction, the tables' own making included: a process reading this file (reader.ts)
+      // sees the rows as they were until these are all there, never an empty table in between.
       this.db.exec("BEGIN");
       try {
+        if (!current) this.create();
         // Rows first and the indexes after: filling a table through its indexes is several times the work.
         for (const [name] of [...INDEXES, ...STATEMENT_INDEXES]) this.db.exec(`DROP INDEX IF EXISTS ${name}`);
         this.db.exec("DELETE FROM rm_identities; DELETE FROM rm_attestations; DELETE FROM rm_history; DELETE FROM rm_wallets; DELETE FROM rm_agents;");
@@ -472,6 +487,7 @@ export class ReadModel extends Tables {
 
   /** Write the rows of whatever events have touched since the last call. Before any query reads. */
   override flush(): void {
+    if (!this.built) return this.ready();
     // The store was emptied and folded again (a reorg): the table is the old store's.
     if (this.generation !== this.store.generation) return this.ready(true);
     const touched = this.store.drainTouched();
@@ -506,6 +522,7 @@ export class ReadModel extends Tables {
 
   /** The holders the worker just read, written in the advisory store's own transaction. */
   holdersWritten(holders: Map<Hex, HolderFact>): void {
+    if (!this.built) return;
     const set = this.db.prepare("UPDATE rm_identities SET holder = ? WHERE ubid = ?");
     for (const ubid of holders.keys()) {
       const id = this.store.identities.get(ubid);
@@ -515,6 +532,7 @@ export class ReadModel extends Tables {
 
   /** Cards were read, or contracts changed what they are called: the names in those identities' rows follow. */
   namesWritten(cards: Iterable<Hex>, contracts: Address[]): void {
+    if (!this.built) return;
     const ids: IdentityState[] = [];
     for (const ubid of cards) {
       const id = this.store.identities.get(ubid);

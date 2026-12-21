@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, readdirSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync } from "node:fs";
 import { readFile, rename, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import sharp from "sharp";
@@ -46,11 +46,33 @@ let running = 0;
 /** A test's own transport; null is the real one (safefetch.ts). */
 let fetchImpl: Transport | null = null;
 
-export function configurePictures(at: string): void {
+export function configurePictures(at: string, opts: { savedElsewhere?: boolean } = {}): void {
   dir = at;
   mkdirSync(at, { recursive: true });
   saved.clear();
   for (const name of readdirSync(at)) if (name.endsWith(".webp")) saved.add(name.slice(0, -5));
+  elsewhere = opts.savedElsewhere ?? false;
+  lookedAt.clear();
+}
+
+/**
+ * Another process saves the pictures (the worker's), and this one only shows them: a copy made
+ * since this process read the folder is found by looking, once in a while, when a page asks.
+ */
+let elsewhere = false;
+const lookedAt = new Map<string, number>();
+const LOOK_AGAIN_MS = 30_000;
+function have(key: string): boolean {
+  if (saved.has(key)) return true;
+  if (!elsewhere || !dir) return false;
+  const now = Date.now();
+  if (now - (lookedAt.get(key) ?? 0) < LOOK_AGAIN_MS) return false;
+  if (lookedAt.size > 50_000) lookedAt.clear();
+  lookedAt.set(key, now);
+  if (!existsSync(join(dir, `${key}.webp`))) return false;
+  saved.add(key);
+  lookedAt.delete(key);
+  return true;
 }
 
 /** Tests swap the network out. */
@@ -72,12 +94,12 @@ export function shownPicture(src: string | null | undefined): string | null {
   if (!src) return null;
   if (leftInline(src)) return src;
   const key = pictureKey(src);
-  return saved.has(key) ? `/pic/${key}.webp` : src;
+  return have(key) ? `/pic/${key}.webp` : src;
 }
 
 /** Our copy, for the /pic route and the social cards. Null when there is none. */
 export async function readPicture(key: string): Promise<Buffer | null> {
-  if (!dir || !/^[0-9a-f]{40}$/.test(key) || !saved.has(key)) return null;
+  if (!dir || !/^[0-9a-f]{40}$/.test(key) || !have(key)) return null;
   return readFile(join(dir, `${key}.webp`)).catch(() => null);
 }
 

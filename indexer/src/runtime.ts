@@ -8,6 +8,7 @@ import { ViewCache } from "./views.js";
 import { TokenInventory } from "./tokens.js";
 import { CollectionWatcher } from "./watch.js";
 import { followHolders, ReadModel } from "./readmodel.js";
+import { reportStatus, Requests, takeRequests } from "./reader.js";
 
 /**
  * One chain, running: its event log and fold, the poller that keeps it synced, the view worker
@@ -158,6 +159,23 @@ export class ChainRuntime implements ChainInfo {
       this.readModel.ready();
       // The backstop: a few hundred rows a minute checked against the store, so a change nothing
       // reported is found within the hour and said in the log.
+      // For a process that serves this chain from its file (reader.ts): how the indexing is going,
+      // written every few seconds, and what it asked to have read, taken every second.
+      const requests = new Requests(log.connection);
+      const report = () => { try { reportStatus(log.connection, this.status(), this.problems()); } catch (e) { this.say(`Status: not written: ${firstLine(e)}`); } };
+      report();
+      setInterval(report, 5_000).unref?.();
+      setInterval(() => {
+        if (this.enrichmentMode === "off" || this.stopped) return;
+        try {
+          takeRequests(requests, {
+            card: (ubid) => { const id = this.store.identities.get(ubid); if (id) this.views.requestCardRefresh(id); },
+            tokens: (address, ids) => this.tokens.wantMetadata(address, ids),
+          });
+        } catch (e) {
+          this.say(`Requests: not taken: ${firstLine(e)}`);
+        }
+      }, 1_000).unref?.();
       const check = setInterval(() => { try { this.readModel!.reconcile(RECONCILE_ROWS); this.readModel!.reconcileStatements(RECONCILE_ROWS); } catch (e) { this.say(`Read model: check failed: ${firstLine(e)}`); } }, 60_000);
       check.unref?.();
     }

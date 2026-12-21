@@ -2,3 +2,5 @@
 # so the GitHub Actions deploy can restart them. Mirrors /etc/sudoers.d/ens8004.
 # adapter-indexer@* covers every instance (sepolia, hub).
 deploy ALL=(root) NOPASSWD: /usr/bin/systemctl stop adapter-indexer@*, /usr/bin/systemctl start adapter-indexer@*, /usr/bin/systemctl restart adapter-indexer@*, /usr/bin/systemctl reload adapter-indexer@*, /usr/bin/systemctl enable adapter-indexer@*, /usr/bin/systemctl disable adapter-indexer@*, /usr/bin/systemctl is-active adapter-indexer@*, /usr/bin/systemctl is-enabled adapter-indexer@*, /usr/bin/systemctl status adapter-indexer*, /usr/bin/journalctl -u adapter-indexer*
+# The same for the processes that answer requests (adapter-api@sepolia, adapter-api@hub).
+deploy ALL=(root) NOPASSWD: /usr/bin/systemctl stop adapter-api@*, /usr/bin/systemctl start adapter-api@*, /usr/bin/systemctl restart adapter-api@*, /usr/bin/systemctl reload adapter-api@*, /usr/bin/systemctl enable adapter-api@*, /usr/bin/systemctl disable adapter-api@*, /usr/bin/systemctl is-active adapter-api@*, /usr/bin/systemctl is-enabled adapter-api@*, /usr/bin/systemctl status adapter-api*, /usr/bin/journalctl -u adapter-api*

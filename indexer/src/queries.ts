@@ -123,8 +123,11 @@ function interleave<T>(chains: ChainScope[], rowsOf: (c: ChainScope) => T[], ord
  */
 function folded(c: ChainScope): ProjectionStore {
   if (c.store instanceof ProjectionStore) return c.store;
-  throw new Error(`${c.slug}: this list needs the tables, and they aren't ready`);
+  throw new NotReady(`${c.slug}: its tables aren't ready yet - the indexing process is building them`);
 }
+
+/** The tables a request needs aren't there or aren't this shape: a moment during a deploy. The server answers 503, come back shortly. */
+export class NotReady extends Error {}
 
 const names = (p: URLSearchParams, key: string): Set<string> | null => {
   const v = p.get(key);

@@ -118,6 +118,28 @@ allowance. The queue is kept in the chain's SQLite file, so it carries on across
 the log says `Holders: reading all N again` and `Holders: every record's holder has been read
 again`. The label is remembered: the same one does nothing, a new one (use the date) asks again.
 
+## Two processes
+
+An instance can run as two processes. `adapter-indexer@<name>` folds the chain, runs the worker
+and writes the chains' SQLite files, as it always did. `adapter-api@<name>` answers every request
+from those files and holds nothing else (`indexer/src/reader.ts`), so it starts in a second or
+two and a restart of the indexer - a deploy, a crash, a reorg's refold - is not an outage.
+
+It is off until switched on, and with it off nothing changes:
+
+1. `ADAPTER_SPLIT=1` in `/etc/adapter.env`. The indexer then answers on its port + 100 (8888,
+   8892, localhost only, for its own health) and leaves the public port to the API.
+2. `deploy/setup.sh` as root. It installs `adapter-api@.service` and the sudoers lines that let
+   the deploy restart it, restarts each indexer, then starts each API.
+
+To go back: remove the line and run `setup.sh` again. It stops the API units and the indexers
+take the public ports back.
+
+The API asks the worker for things by leaving rows in the file (a card that is out of date, the
+names of the tokens on a page), and shows the indexer's status from a row it writes every five
+seconds. If that row goes 90 seconds without being written, `/api/health` says the indexing
+process has stopped reporting, and the site keeps serving what is stored.
+
 ## Health
 
 `/api/health` answers 200 when all is well and 503 with the reasons when it isn't: a chain that

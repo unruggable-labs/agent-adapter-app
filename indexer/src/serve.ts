@@ -10,7 +10,10 @@ import { configurePictures } from "./pictures.js";
 import { Ingester } from "./ingest.js";
 import { ProjectionStore } from "./projection.js";
 import { ChainRuntime } from "./runtime.js";
-import { startServer } from "./server.js";
+import { startServer, type ServedChain } from "./server.js";
+import { DatabaseSync } from "node:sqlite";
+import { existsSync } from "node:fs";
+import { openChain } from "./reader.js";
 
 /**
  * The indexer for public chains. The local devnet is served by `run-demo.ts --serve` (it deploys
@@ -103,8 +106,18 @@ type NetworkName = keyof typeof NETWORKS;
 const HUB_PORT = Number(process.env.HUB_PORT ?? 8792);
 const LABELS: Record<NetworkName, string> = { sepolia: "Sepolia", mainnet: "Ethereum", base: "Base", robinhood: "Robinhood Chain" };
 
+/**
+ * `serve.ts api <hub | network…>`: answer requests for these chains from their files, and nothing
+ * else - no fold, no worker, no RPC (reader.ts). The indexing process (`serve.ts <hub | network…>`)
+ * writes the files. This one takes the public port; with ADAPTER_SPLIT=1 the indexing process
+ * steps off it, to the same port + 100, where its own health can still be asked.
+ */
+const SPLIT = process.env.ADAPTER_SPLIT === "1";
+const INDEXER_PORT_OFFSET = 100;
+
 async function main() {
-  const args = process.argv.slice(2);
+  const api = process.argv[2] === "api";
+  const args = process.argv.slice(api ? 3 : 2);
   const hub = args.length === 1 && args[0] === "hub";
   const names = (hub ? (process.env.HUB_NETWORKS ?? "robinhood,base,mainnet").split(",").map((n) => n.trim()) : args.length ? args : ["sepolia"]) as NetworkName[];
   for (const n of names) if (!NETWORKS[n]) throw new Error(`unknown network ${n}; known: ${Object.keys(NETWORKS).join(", ")}`);
@@ -112,6 +125,7 @@ async function main() {
 
   const dataDir = process.env.ADAPTER_DATA_DIR ?? fileURLToPath(new URL("../data", import.meta.url));
   mkdirSync(dataDir, { recursive: true });
+  if (api) return serveFiles(names, several, dataDir);
   configureGatewayCache(join(dataDir, "cache"), gatewayCacheBytes()); // ipfs/ar content, under its address
   configurePictures(join(dataDir, "pictures")); // our small copy of every picture shown (pictures.ts)
 
@@ -150,9 +164,41 @@ async function main() {
   }
   if (chains.length === 0) throw new Error(`none of ${names.join(", ")} can be indexed${failed.length ? `: ${failed.map((f) => `${f.slug} (${f.error})`).join("; ")}` : " yet"}`);
 
+  const port = (several ? HUB_PORT : NETWORKS[names[0]].port) + (SPLIT ? INDEXER_PORT_OFFSET : 0);
+  startServer(chains, port, { failed, dataDir });
+  console.log(`${SPLIT ? "Indexing" : "API + UI for"} ${chains.map((c) => c.slug).join(", ")} on http://127.0.0.1:${port}${SPLIT ? " (the API is another process, on the public port)" : ""}`);
+}
+
+/** The serving-only process: each chain opened from its file. A chain whose file isn't there yet is served without and named. */
+function serveFiles(names: NetworkName[], several: boolean, dataDir: string): void {
+  // The cache and the pictures are the indexing process's to keep: this one reads them, and looks for what was saved since it started.
+  configureGatewayCache(join(dataDir, "cache"), gatewayCacheBytes(), false);
+  configurePictures(join(dataDir, "pictures"), { savedElsewhere: true });
+  const chains: ServedChain[] = [];
+  const failed: { slug: string; error: string }[] = [];
+  for (const name of names) {
+    const net = NETWORKS[name];
+    const path = join(dataDir, `${name}.sqlite`);
+    try {
+      if (net.fromBlock === null) continue;
+      if (!existsSync(path)) throw new Error(`${path} isn't there yet: the indexing process makes it`);
+      const db = new DatabaseSync(path);
+      // The indexing process writes this file; wait for it rather than fail a request.
+      db.exec("PRAGMA busy_timeout = 10000");
+      chains.push(openChain({
+        slug: name, label: LABELS[name], host: "host" in net ? net.host : undefined, chainId: net.chainId, adapter: net.adapter,
+        upgradeBlock: "upgradeBlock" in net && net.upgradeBlock > net.fromBlock ? net.upgradeBlock : null,
+      }, db));
+    } catch (e) {
+      const error = e instanceof Error ? e.message.split("\n")[0] : String(e);
+      console.error(`[${name}] CAN'T BE SERVED, carrying on without it: ${error}`);
+      failed.push({ slug: name, error });
+    }
+  }
+  if (chains.length === 0) throw new Error(`none of ${names.join(", ")} can be served${failed.length ? `: ${failed.map((f) => `${f.slug} (${f.error})`).join("; ")}` : ""}`);
   const port = several ? HUB_PORT : NETWORKS[names[0]].port;
   startServer(chains, port, { failed, dataDir });
-  console.log(`API + UI for ${chains.map((c) => c.slug).join(", ")} on http://127.0.0.1:${port}`);
+  console.log(`API + UI for ${chains.map((c) => c.slug).join(", ")} on http://127.0.0.1:${port}, from their files`);
 }
 
 /** GATEWAY_CACHE_MAX_GB: the most disk the ipfs/ar cache may take before its oldest documents go. 10 unless set. */

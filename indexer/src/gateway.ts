@@ -75,15 +75,22 @@ let pruneTimer: ReturnType<typeof setInterval> | null = null;
  * tests). The cache only ever grew before (14 GB by Dec 2026), and a full disk stops every write
  * the indexer makes.
  */
-export function configureGatewayCache(dir: string, maxBytes = 10 * 1024 ** 3): void {
+export function configureGatewayCache(dir: string, maxBytes = 10 * 1024 ** 3, prune = true): void {
   mkdirSync(dir, { recursive: true });
   cacheDir = dir;
   if (pruneTimer) clearInterval(pruneTimer);
+  pruneTimer = null;
+  // One process keeps it inside its limit; another that shares the folder (the one that only answers requests) leaves that to it.
+  if (!prune) return loadSources(dir);
   // Off the start-up path: it stats every file, and there are tens of thousands.
   const run = () => void pruneCache(dir, maxBytes).catch(() => {});
   setTimeout(run, 30_000).unref?.();
   pruneTimer = setInterval(run, PRUNE_EVERY_MS);
   pruneTimer.unref?.();
+  loadSources(dir);
+}
+
+function loadSources(dir: string): void {
   try {
     for (const [cid, base] of Object.entries(JSON.parse(readFileSync(join(dir, SOURCES_FILE), "utf8")) as Record<string, string>)) sources.set(cid, base);
   } catch {

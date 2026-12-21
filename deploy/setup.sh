@@ -41,6 +41,8 @@ $SUDO install -m 0440 "$DIR/deploy/adapter.sudoers" /etc/sudoers.d/adapter
 
 echo "== 4/6 systemd unit (one instance per network) =="
 $SUDO install -m 0644 "$DIR/deploy/adapter-indexer@.service" /etc/systemd/system/adapter-indexer@.service
+# The process that answers requests from the chains' files. Installed always; enabled below only with ADAPTER_SPLIT=1.
+$SUDO install -m 0644 "$DIR/deploy/adapter-api@.service" /etc/systemd/system/adapter-api@.service
 # The pre-template single unit, if this box still has it.
 if [ -f /etc/systemd/system/adapter-indexer.service ]; then
   $SUDO systemctl disable --now adapter-indexer.service || true
@@ -73,6 +75,29 @@ start_indexer() { # name port - a start replays the chain, so wait for the API r
   echo "adapter-indexer@$1 did not come up; last log lines:"; $SUDO journalctl -u "adapter-indexer@$1" -n 20 --no-pager; return 1
 }
 for NET in robinhood base mainnet; do $SUDO systemctl disable --now "adapter-indexer@$NET" 2>/dev/null || true; done
+if grep -qs '^ADAPTER_SPLIT=1' /etc/adapter.env; then
+  # Two processes an instance: the indexer writes the files and steps off the public port (to
+  # port + 100); the API reads them and takes it. The indexer goes first, so the port is free.
+  split() { # name port
+    $SUDO systemctl enable "adapter-indexer@$1" "adapter-api@$1"
+    $SUDO systemctl restart "adapter-indexer@$1"
+    for i in $(seq 1 36); do
+      if curl -fsS -o /dev/null "http://127.0.0.1:$(($2 + 100))/api/overview" 2>/dev/null; then break; fi
+      sleep 5
+    done
+    $SUDO systemctl restart "adapter-api@$1"
+    for i in $(seq 1 12); do
+      if curl -fsS "http://127.0.0.1:$2/api/health" 2>/dev/null; then echo; return 0; fi
+      sleep 2
+    done
+    echo "adapter-api@$1 did not come up; last log lines:"; $SUDO journalctl -u "adapter-api@$1" -u "adapter-indexer@$1" -n 30 --no-pager; return 1
+  }
+  split sepolia 8788
+  split hub 8792
+  echo "== done: each instance is an indexer (port + 100) and an API (the public port) =="
+  exit 0
+fi
+$SUDO systemctl disable --now adapter-api@sepolia adapter-api@hub 2>/dev/null || true
 start_indexer sepolia 8788
 start_indexer hub 8792
 echo "== done: testnet.adapterscan.com is Sepolia; adapterscan.com is every mainnet the hub runs =="
