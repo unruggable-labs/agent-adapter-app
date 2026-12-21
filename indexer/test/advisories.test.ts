@@ -9,7 +9,7 @@ const ubid = (n: number) => `0x${n.toString(16).padStart(64, "0")}` as Hex;
 const CARDS: [Hex, CardFact][] = [
   [ubid(1), { key: "4:a", card: { image: "https://example.com/1.png", name: "One", description: null, source: "token" }, at: 10, sources: { tokenUri: "https://example.com/1.json", agentUri: null } }],
   [ubid(2), { key: "4:b", card: null, at: 11, sources: { tokenUri: null, agentUri: null } }],
-  [ubid(3), { key: "4:c", card: { image: null, name: null, description: null, source: "agent", agentMetadataPending: true }, at: 12, sources: { tokenUri: null, agentUri: "https://agent.example/card.json" } }],
+  [ubid(3), { key: "4:c", card: { image: null, name: null, description: null, source: "agent", agentMetadataPending: true }, at: 12, sources: { tokenUri: null, agentUri: "https://agent.example/card.json" }, wait: 240_000 }],
   [ubid(4), { key: "3:d", card: { image: `data:image/svg+xml,${"x".repeat(5000)}`, name: "Four", description: "d", source: "token" }, at: 13 }],
   [ubid(5), { key: "4:e", card: { image: null, name: "Five", description: null, source: "token" }, at: 14, sources: {} }],
   [ubid(6), { key: "4:f", card: { image: null, name: "Six", description: null, source: "agent" }, at: 15, sources: { agentUri: "https://agent.example/6.json" } }],
@@ -36,7 +36,8 @@ describe("the advisory store's cards", () => {
       expect(store.cardMeta(ubid(99))).toBeNull();
       expect(store.cardImage(ubid(99))).toBeNull();
     }
-    expect(reopened.cardMeta(ubid(3))).toEqual({ key: "4:c", at: 12, hasCard: true, pending: true, hasSources: true, tokenUri: true, agentUri: true });
+    expect(reopened.cardMeta(ubid(3))).toEqual({ key: "4:c", at: 12, hasCard: true, pending: true, hasSources: true, tokenUri: true, agentUri: true, wait: 240_000 });
+    expect(reopened.cardMeta(ubid(1))?.wait).toBeNull();
     expect(reopened.cardMeta(ubid(4))).toMatchObject({ hasSources: false, tokenUri: false, agentUri: false });
     expect(reopened.cardMeta(ubid(5))).toMatchObject({ hasSources: true, tokenUri: false, agentUri: false });
     expect(reopened.cardMeta(ubid(6))).toMatchObject({ hasSources: true, tokenUri: false, agentUri: true });

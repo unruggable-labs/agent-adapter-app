@@ -337,7 +337,16 @@ export class ViewCache extends ViewReader {
   private registryAddress: Address | null | undefined = undefined;
   /** Cards stored pending (the registration file couldn't be fetched), with the wait before the next try. */
   private pendingCards = new Set<Hex>();
-  private pendingWait = new Map<Hex, number>();
+  /**
+   * How long to wait before trying a registration file again, for a card about to be stored as
+   * pending: twice the last wait, up to `missStaleMs`. A first failure starts at `retryMs`. A
+   * card already pending with no wait stored (an earlier build's) has been failing for a while.
+   */
+  private nextWait(ubid: Hex): number {
+    const had = this.advisories.cardMeta(ubid);
+    const last = had?.pending ? had.wait ?? this.opts.missStaleMs : this.opts.retryMs / 2;
+    return Math.min(this.opts.missStaleMs, last * 2);
+  }
   /** The registry address; null when the adapter answered that it has none; undefined when the RPC didn't answer. */
   private async registry(): Promise<Address | null | undefined> {
     if (this.registryAddress !== undefined) return this.registryAddress;
@@ -474,7 +483,7 @@ export class ViewCache extends ViewReader {
           const card = resolved?.agentMetadataPending && previous
             ? { ...resolved, agentName: previous.agentName ?? null, ...(previous.services ? { services: previous.services } : {}), ...(previous.active !== undefined ? { active: previous.active } : {}), ...(previous.x402Support !== undefined ? { x402Support: previous.x402Support } : {}), description: resolved.description ?? previous.description, image: resolved.image ?? previous.image }
             : resolved ?? previous;
-          cards.set(id.ubid, { key: cardKey(id), card, sources: details.sources, at: Date.now() });
+          cards.set(id.ubid, { key: cardKey(id), card, sources: details.sources, at: Date.now(), ...(card?.agentMetadataPending ? { wait: this.nextWait(id.ubid) } : {}) });
         }),
     );
 
@@ -498,13 +507,11 @@ export class ViewCache extends ViewReader {
       if (fact.card?.agentMetadataPending) {
         // The registration file wasn't there (yet): try the fetch again soon, then less and less
         // often - minutes, not the day a settled card waits. The URIs are kept, so no RPC is spent.
-        const wait = Math.min(this.opts.missStaleMs, (this.pendingWait.get(ubid) ?? this.opts.retryMs / 2) * 2);
-        this.pendingWait.set(ubid, wait);
+        // The wait is stored with the card (nextWait), so a restart carries on from it.
         this.pendingCards.add(ubid);
-        this.retryAt.set(ubid, now2 + wait);
+        this.retryAt.set(ubid, now2 + (fact.wait ?? this.opts.retryMs));
       } else {
         this.pendingCards.delete(ubid);
-        this.pendingWait.delete(ubid);
       }
     }
     for (const ubid of deferred) {
@@ -540,7 +547,8 @@ export class ViewCache extends ViewReader {
   private cardDue(id: IdentityState, now: number): boolean {
     const c = this.advisories.cardMeta(id.ubid);
     if (!c || c.key !== cardKey(id) || this.dirty.cards.has(id.ubid) || this.cardIncomplete(id)) return true;
-    if (c.pending) return now - c.at >= (this.pendingWait.get(id.ubid) ?? this.opts.retryMs);
+    // A pending card with no wait stored is an earlier build's: it has been pending for who knows how long, so it gets the longest.
+    if (c.pending) return now - c.at >= (c.wait ?? this.opts.missStaleMs);
     return now - c.at > (c.hasCard ? this.opts.staleMs : this.opts.missStaleMs);
   }
 

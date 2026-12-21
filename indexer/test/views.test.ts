@@ -282,6 +282,59 @@ describe("identity views", () => {
     } finally { vi.unstubAllGlobals(); }
   });
 
+  it("a restart carries on a pending card's wait: the file that wasn't there is not fetched again the moment the process is back", async () => {
+    const store = new ProjectionStore(CHAIN, ADAPTER);
+    store.apply(registered(1));
+    const id = store.identities.get(UBID7)!;
+    id.agentIds = [7n];
+    const registry = "0x8004a169fb4a3325136eb29fa0ceb6d2e539a432";
+    const { client } = fakeChain(true);
+    const read = client.readContract.bind(client);
+    (client as unknown as { readContract: (a: any) => Promise<unknown> }).readContract = async (args) => {
+      if (args.functionName === "identityRegistry") return registry;
+      if (args.functionName === "tokenURI") return args.address === registry ? "https://agents.example/7.json" : `data:application/json,${encodeURIComponent(JSON.stringify({ name: "Normie #7" }))}`;
+      return read(args);
+    };
+    let fetched = 0;
+    vi.stubGlobal("fetch", async () => (fetched++, new Response("not yet", { status: 404 })));
+    const log = new EventLog(":memory:", { chainId: CHAIN, adapter: ADAPTER, fromBlock: 1n });
+    const opts = { gapMs: 0, tickMs: 5, retryMs: 100, missStaleMs: 350, eventOnly: true };
+    const started = () => new ViewCache(store, client, opts, new AdvisoryStore(log.connection));
+    const t0 = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(t0);
+    try {
+      const first = started();
+      await first.refreshMany([id], true); // not there: pending, to be tried again in 100
+      clock.mockReturnValue(t0 + 101);
+      await first.refreshMany([id]); // still not there: now in 200
+      expect(fetched).toBe(2);
+      expect(first.advisories.cardMeta(UBID7)).toMatchObject({ pending: true, wait: 200 });
+
+      // The process stops and starts. The wait is in the file, so 150 later is still too soon.
+      const second = started();
+      expect(second.advisories.cardMeta(UBID7)).toMatchObject({ pending: true, wait: 200 });
+      clock.mockReturnValue(t0 + 101 + 150);
+      await second.refreshMany([id]);
+      expect(fetched).toBe(2);
+      clock.mockReturnValue(t0 + 101 + 201);
+      await second.refreshMany([id]); // past it: tried, and the wait is the longest there is
+      expect(fetched).toBe(3);
+      expect(started().advisories.cardMeta(UBID7)?.wait).toBe(350);
+
+      // A pending card an earlier build stored has no wait: it has been failing for a while, and waits the longest.
+      log.connection.prepare("UPDATE advisory_cards SET wait = NULL").run();
+      const third = started();
+      const at = third.advisories.cardMeta(UBID7)!.at;
+      clock.mockReturnValue(at + 300);
+      await third.refreshMany([id]);
+      expect(fetched).toBe(3);
+      clock.mockReturnValue(at + 351);
+      await third.refreshMany([id]);
+      expect(fetched).toBe(4);
+      expect(third.advisories.cardMeta(UBID7)?.wait).toBe(350);
+    } finally { clock.mockRestore(); vi.unstubAllGlobals(); }
+  });
+
   it("queues an opened older profile without reading on the request, then refreshes it before the bulk backlog", async () => {
     const store = new ProjectionStore(CHAIN, ADAPTER);
     for (let token = 1; token <= 5; token++) store.apply(registered(token, BigInt(token)));

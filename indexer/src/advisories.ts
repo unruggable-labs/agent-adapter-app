@@ -39,6 +39,13 @@ export interface CardFact {
   key: string;
   card: Card | null;
   at: number;
+  /**
+   * For a card whose registration file couldn't be fetched: how long to wait, from `at`, before
+   * trying again. It doubles with each failure. Kept with the card, because kept only in memory
+   * every restart forgot it and fetched every pending card again at once - ten thousand requests
+   * to other people's servers after each deploy.
+   */
+  wait?: number;
 }
 
 /**
@@ -57,11 +64,14 @@ export interface CardMeta {
   hasSources: boolean;
   tokenUri: boolean;
   agentUri: boolean;
+  /** The wait before a pending card is tried again; null when none was stored. */
+  wait: number | null;
 }
 
 const metaOf = (f: CardFact): CardMeta => ({
   key: f.key, at: f.at, hasCard: f.card !== null, pending: !!f.card?.agentMetadataPending,
   hasSources: f.sources !== undefined, tokenUri: !!f.sources && "tokenUri" in f.sources, agentUri: !!f.sources && "agentUri" in f.sources,
+  wait: f.wait ?? null,
 });
 
 /** Cards read back from the file that are kept in memory: the ones a batch is working on, a page is showing. */
@@ -236,6 +246,7 @@ export class AdvisoryStore implements AdvisoryRead {
     // Additive migration: never invalidate the existing cards to add URI provenance.
     const cardColumns = db.prepare("PRAGMA table_info(advisory_cards)").all() as { name: string }[];
     if (!cardColumns.some((c) => c.name === "sources")) db.exec("ALTER TABLE advisory_cards ADD COLUMN sources TEXT");
+    if (!cardColumns.some((c) => c.name === "wait")) db.exec("ALTER TABLE advisory_cards ADD COLUMN wait INTEGER");
     db.prepare("INSERT OR REPLACE INTO advisory_meta (key, value) VALUES ('schema', ?)").run(SCHEMA);
 
     const parse = <T>(text: string | null): T | null => (text === null ? null : (JSON.parse(text) as T));
@@ -247,10 +258,10 @@ export class AdvisoryStore implements AdvisoryRead {
     // What scheduling needs of each card, worked out by SQLite a row at a time: the cards stay in the file.
     for (const r of db.prepare(
       `SELECT ubid, key, at, card IS NOT NULL AS has_card, COALESCE(json_extract(card, '$.agentMetadataPending'), 0) AS pending,
-              sources IS NOT NULL AS has_sources, json_type(sources, '$.tokenUri') IS NOT NULL AS token_uri, json_type(sources, '$.agentUri') IS NOT NULL AS agent_uri
+              sources IS NOT NULL AS has_sources, json_type(sources, '$.tokenUri') IS NOT NULL AS token_uri, json_type(sources, '$.agentUri') IS NOT NULL AS agent_uri, wait
        FROM advisory_cards`,
-    ).iterate() as Iterable<{ ubid: Hex; key: string; at: number; has_card: number; pending: number; has_sources: number; token_uri: number; agent_uri: number }>) {
-      this.index.set(r.ubid, { key: r.key, at: r.at, hasCard: r.has_card === 1, pending: r.pending === 1, hasSources: r.has_sources === 1, tokenUri: r.token_uri === 1, agentUri: r.agent_uri === 1 });
+    ).iterate() as Iterable<{ ubid: Hex; key: string; at: number; has_card: number; pending: number; has_sources: number; token_uri: number; agent_uri: number; wait: number | null }>) {
+      this.index.set(r.ubid, { key: r.key, at: r.at, hasCard: r.has_card === 1, pending: r.pending === 1, hasSources: r.has_sources === 1, tokenUri: r.token_uri === 1, agentUri: r.agent_uri === 1, wait: r.wait });
     }
     for (const r of db.prepare("SELECT hash, found, at FROM advisory_txrefs").all() as { hash: Hex; found: number; at: number }[]) {
       this.txRefs.set(r.hash, { found: r.found === 1, at: r.at });
@@ -285,9 +296,9 @@ export class AdvisoryStore implements AdvisoryRead {
     if (!this.index.has(ubid)) return null;
     const had = this.recent.get(ubid);
     if (had) return had;
-    const r = statement(this.db, "SELECT key, card, at, sources FROM advisory_cards WHERE ubid = ?").get(ubid) as { key: string; card: string | null; at: number; sources: string | null } | undefined;
+    const r = statement(this.db, "SELECT key, card, at, sources, wait FROM advisory_cards WHERE ubid = ?").get(ubid) as { key: string; card: string | null; at: number; sources: string | null; wait: number | null } | undefined;
     if (!r) return null;
-    const fact: CardFact = { key: r.key, card: r.card === null ? null : (JSON.parse(r.card) as Card), at: r.at, ...(r.sources ? { sources: JSON.parse(r.sources) as CardSources } : {}) };
+    const fact: CardFact = { key: r.key, card: r.card === null ? null : (JSON.parse(r.card) as Card), at: r.at, ...(r.sources ? { sources: JSON.parse(r.sources) as CardSources } : {}), ...(r.wait !== null ? { wait: r.wait } : {}) };
     this.remember(ubid, fact);
     return fact;
   }
@@ -373,8 +384,8 @@ export class AdvisoryStore implements AdvisoryRead {
       for (const [k, v] of batch.holders ?? []) h.run(k, v.holder, v.ownerless === null ? null : v.ownerless ? 1 : 0, v.at);
       const c = db.prepare("INSERT OR REPLACE INTO advisory_contracts (address, trust_base, name, collection, at) VALUES (?, ?, ?, ?, ?)");
       for (const [k, v] of batch.contracts ?? []) c.run(k.toLowerCase(), json(v.trustBase), v.name, json(v.collection), v.at);
-      const d = db.prepare("INSERT OR REPLACE INTO advisory_cards (ubid, key, card, at, sources) VALUES (?, ?, ?, ?, ?)");
-      for (const [k, v] of batch.cards ?? []) d.run(k, v.key, json(v.card), v.at, json(v.sources ?? null));
+      const d = db.prepare("INSERT OR REPLACE INTO advisory_cards (ubid, key, card, at, sources, wait) VALUES (?, ?, ?, ?, ?, ?)");
+      for (const [k, v] of batch.cards ?? []) d.run(k, v.key, json(v.card), v.at, json(v.sources ?? null), v.wait ?? null);
       const t = db.prepare("INSERT OR REPLACE INTO advisory_txrefs (hash, found, at) VALUES (?, ?, ?)");
       for (const [k, v] of batch.txRefs ?? []) t.run(k.toLowerCase(), v.found ? 1 : 0, v.at);
       if (batch.holders?.size) {
