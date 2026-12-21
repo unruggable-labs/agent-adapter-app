@@ -506,6 +506,32 @@ describe("identity views", () => {
     } finally { views.stop(); }
   });
 
+  it("reads every holder again once when asked, holders only, and not again for the same label or after a restart", async () => {
+    const store = new ProjectionStore(CHAIN, ADAPTER);
+    for (let token = 1; token <= 150; token++) store.apply(registered(token, BigInt(token)));
+    const log = new EventLog(":memory:", { chainId: CHAIN, adapter: ADAPTER, fromBlock: 1n });
+    const advisories = new AdvisoryStore(log.connection);
+    const STALE = "0x3c44cdddb6a900fa2b585dd299e03d12fa4293bc" as const;
+    // Every record has a holder reading, and it is out of date: the chain says ALICE.
+    advisories.write({ holders: new Map([...store.identities.keys()].map((u) => [u, { holder: STALE, ownerless: false, at: 1 }])) });
+    const { client, calls } = fakeChain(true);
+    const views = new ViewCache(store, client, { eventOnly: true, batch: 10, tickMs: 5, gapMs: 0 }, advisories);
+    expect(views.rereadAllHolders("2026-12-21")).toBe(150);
+    expect(views.rereadAllHolders("2026-12-21")).toBe(0);
+    // Queued in the file: a process that stops here carries on where this one left off.
+    expect(new AdvisoryStore(log.connection).reread.size).toBe(150);
+    views.start();
+    try {
+      for (let i = 0; i < 200 && advisories.reread.size > 0; i++) await new Promise((resolve) => setTimeout(resolve, 5));
+      expect(views.views().every((v) => v.currentControllerHolder === ALICE)).toBe(true);
+      expect(calls.length).toBe(2); // 100 and 50, whatever the batch of full reads is
+      expect(calls.every((c) => c.startsWith("multicall ownerOf"))).toBe(true);
+    } finally { views.stop(); }
+    const restarted = new ViewCache(store, client, { eventOnly: true }, new AdvisoryStore(log.connection));
+    expect(restarted.rereadAllHolders("2026-12-21")).toBe(0);
+    expect(restarted.rereadAllHolders("2027-01-05")).toBe(150);
+  });
+
   it("preserves the holder when an individual multicall result fails without a contract answer", async () => {
     const store = new ProjectionStore(CHAIN, ADAPTER);
     store.apply(registered(1));

@@ -164,6 +164,18 @@ function cardBackfillPerHour(): number {
   return n;
 }
 
+/**
+ * REREAD_HOLDERS=<label>: read every record's holder again, once. The label (the date it was asked
+ * for) is remembered per chain, so leaving the setting in place does nothing more; a new label
+ * asks again. Unset or empty: never.
+ */
+function rereadHolders(): string | undefined {
+  const raw = (process.env.REREAD_HOLDERS ?? "").trim();
+  if (raw === "") return undefined;
+  if (!/^[A-Za-z0-9._-]{1,40}$/.test(raw)) throw new Error(`REREAD_HOLDERS must be a short label such as a date, 2026-12-21 (got "${raw}")`);
+  return raw;
+}
+
 /** One chain up to the point of serving: the RPC checked, the stored log folded. Its first sync starts with the server. */
 async function boot(name: NetworkName, fromBlock: bigint, dataDir: string, budget: RpcBudget): Promise<ChainRuntime> {
   const net = NETWORKS[name];
@@ -193,6 +205,7 @@ async function boot(name: NetworkName, fromBlock: bigint, dataDir: string, budge
     pollMs: Math.max(60_000, net.pollMs),
     enrichmentMode: enrichmentMode(),
     cardBackfillPerHour: cardBackfillPerHour(),
+    rereadHolders: rereadHolders(),
     timestampBackfill: process.env.BACKFILL_TIMESTAMPS === "1",
     beforeSync: () => preflight(client, net.chainId),
     // A full-history verification is expensive maintenance, never an automatic startup job.

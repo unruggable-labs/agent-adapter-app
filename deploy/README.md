@@ -110,6 +110,14 @@ must answer `/api/health` with 200 before the next is touched; a deploy that fai
 and prints the commit to go back to.
 To roll back, run Deploy again with that commit in the `sha` box.
 
+## Reading every holder again
+
+`REREAD_HOLDERS=<label>` in `deploy/rpc-ingestion.env` queues every record's holder for a fresh
+read, once per chain: holders only, a hundred to a Multicall3 call, from the enrichment
+allowance. The queue is kept in the chain's SQLite file, so it carries on across restarts, and
+the log says `Holders: reading all N again` and `Holders: every record's holder has been read
+again`. The label is remembered: the same one does nothing, a new one (use the date) asks again.
+
 ## Health
 
 `/api/health` answers 200 when all is well and 503 with the reasons when it isn't: a chain that

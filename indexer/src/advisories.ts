@@ -97,6 +97,9 @@ export class AdvisoryStore {
   private watchCheckpoint: bigint | null = null;
   /** What is waiting to be read again (see Dirty). The worker reads these sets and empties them as reads land. */
   dirty: Dirty = { holders: new Set(), cards: new Set(), contracts: new Set() };
+  /** Records whose holder, and nothing else, is to be read again: the one-off reconciliation (rereadHolders). */
+  reread: Set<Hex> = new Set();
+  private rereadLabel: string | null = null;
 
   constructor(private readonly db: DatabaseSync | null = null) {
     if (!db) return;
@@ -123,6 +126,8 @@ export class AdvisoryStore {
     const stored = <T extends string>(kind: string) =>
       StoredSet.of<T>((db.prepare("SELECT key FROM advisory_dirty WHERE kind = ?").all(kind) as { key: T }[]).map((r) => r.key), (key) => void put.run(kind, key), (key) => void drop.run(kind, key));
     this.dirty = { holders: stored<Hex>("holder"), cards: stored<Hex>("card"), contracts: stored<Address>("contract") };
+    this.reread = stored<Hex>("reread");
+    this.rereadLabel = (db.prepare("SELECT value FROM advisory_meta WHERE key = 'holders_reread'").get() as { value: string } | undefined)?.value ?? null;
     // Additive migration: never invalidate the existing cards to add URI provenance.
     const cardColumns = db.prepare("PRAGMA table_info(advisory_cards)").all() as { name: string }[];
     if (!cardColumns.some((c) => c.name === "sources")) db.exec("ALTER TABLE advisory_cards ADD COLUMN sources TEXT");
@@ -213,6 +218,26 @@ export class AdvisoryStore {
     for (const u of d.holders) this.dirty.holders.add(u);
     for (const u of d.cards) this.dirty.cards.add(u);
     for (const a of d.contracts) this.dirty.contracts.add(a);
+  }
+
+  /**
+   * Queue every one of these records for a fresh holder read, once per `label`: asked again with
+   * the same label (the setting left in place across restarts) it does nothing. True when queued.
+   */
+  rereadHolders(label: string, ubids: Iterable<Hex>): boolean {
+    if (this.rereadLabel === label) return false;
+    const db = this.db;
+    db?.exec("BEGIN");
+    try {
+      for (const u of ubids) this.reread.add(u);
+      db?.prepare("INSERT OR REPLACE INTO advisory_meta (key, value) VALUES ('holders_reread', ?)").run(label);
+      db?.exec("COMMIT");
+    } catch (e) {
+      db?.exec("ROLLBACK");
+      throw e;
+    }
+    this.rereadLabel = label;
+    return true;
   }
 
   /** Many marks at once (a re-read of everything after a gap): one transaction, not one each. */

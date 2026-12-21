@@ -81,6 +81,8 @@ type ContractCall = { address: Address; abi: typeof OWNER_OF_ABI | typeof OWNER_
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** One-call-each reads in flight at once, where there is no Multicall3: a metered RPC counts requests per second. */
 const FALLBACK_CONCURRENCY = 5;
+/** Holders in one Multicall3 call on the holder-only lane: one request, whatever the batch of full reads is. */
+const HOLDERS_PER_CALL = 100;
 
 const firstLine = (e: unknown) => (e instanceof Error ? e.message.split("\n")[0] : String(e));
 
@@ -556,49 +558,86 @@ export class ViewCache {
   }
 
   /**
-   * Event-only mode: records with no holder reading at all. One was created while the request
+   * Holder-only reads, a hundred to a Multicall3 call, and nothing else: no card, no contract facts.
+   * Two lists feed it.
+   *
+   * Records with no holder reading at all (event-only mode): one was created while the request
    * allowance was spent, or its first read went unanswered, and then a restart forgot it was new.
-   * "Who holds this" is the one thing a profile can't go without, so these get that read - the
-   * holder alone, a hundred to a Multicall3 call - and nothing else: no card, no contract facts.
+   * "Who holds this" is the one thing a profile can't go without. Found once per change in the
+   * registry's size, not on every tick.
+   *
+   * The one-off reconciliation (`rereadAllHolders`): every record, queued in the file, for the
+   * holders that went stale when a restart lost the watcher's marks.
+   *
    * Only where the chain has Multicall3: without it this is a call per record, which is the sweep
-   * this mode exists to rule out. Found once per change in the registry's size, not on every tick.
+   * event-only mode exists to rule out.
    */
   private unheld = new Set<Hex>();
   private unheldSize = -1;
-  private readingUnheld = false;
-  private readUnheld() {
-    if (!this.opts.eventOnly || !this.multicall || this.readingUnheld) return;
-    if (this.unheldSize !== this.store.identities.size) {
+  private readingHolders = false;
+  private rereadLeft = -1;
+  private readHoldersOnly() {
+    if (!this.multicall || this.readingHolders) return;
+    if (this.opts.eventOnly && this.unheldSize !== this.store.identities.size) {
       this.unheldSize = this.store.identities.size;
       this.unheld = new Set([...this.store.identities.values()].filter((id) => !this.advisories.holder(id.ubid)).map((id) => id.ubid));
     }
-    if (this.unheld.size === 0) return;
+    const reread = this.advisories.reread;
+    if (this.unheld.size === 0 && reread.size === 0) return;
     const now = Date.now();
     const ids: IdentityState[] = [];
-    for (const ubid of this.unheld) {
-      const id = this.store.identities.get(ubid);
-      if (!id || this.advisories.holder(ubid)) this.unheld.delete(ubid);
-      else if (!this.inflight.has(ubid) && !this.backingOff(ubid, now)) ids.push(id);
-      if (ids.length >= this.opts.batch) break;
-    }
+    const taken = new Set<Hex>();
+    const take = (list: Set<Hex>, wanted: (ubid: Hex) => boolean) => {
+      for (const ubid of list) {
+        if (ids.length >= HOLDERS_PER_CALL) return;
+        const id = this.store.identities.get(ubid);
+        if (!id || !wanted(ubid)) list.delete(ubid);
+        else if (!taken.has(ubid) && !this.inflight.has(ubid) && !this.backingOff(ubid, now)) {
+          ids.push(id);
+          taken.add(ubid);
+        }
+      }
+    };
+    take(this.unheld, (ubid) => !this.advisories.holder(ubid));
+    take(reread, () => true);
     if (ids.length === 0) return;
-    this.readingUnheld = true;
+    this.readingHolders = true;
     for (const id of ids) this.inflight.add(id.ubid);
     withRpcWorkload("enrichment", "profile", () => withRpcPurpose("ownership", () => this.holders(ids)))
       .then((holders) => {
         this.advisories.write({ holders });
         for (const id of ids) {
-          if (holders.has(id.ubid)) this.unheld.delete(id.ubid);
-          else this.retryAt.set(id.ubid, Date.now() + this.opts.retryMs); // the RPC didn't answer: later
+          if (holders.has(id.ubid)) {
+            this.unheld.delete(id.ubid);
+            reread.delete(id.ubid);
+          } else this.retryAt.set(id.ubid, Date.now() + this.opts.retryMs); // the RPC didn't answer: later
         }
+        if (this.rereadLeft > 0 && reread.size === 0) this.opts.log("Holders: every record's holder has been read again");
+        this.rereadLeft = reread.size;
       })
       .catch(() => {
         for (const id of ids) this.retryAt.set(id.ubid, Date.now() + this.opts.retryMs);
       })
       .finally(() => {
         for (const id of ids) this.inflight.delete(id.ubid);
-        this.readingUnheld = false;
+        this.readingHolders = false;
       });
+  }
+
+  /**
+   * Read every record's holder again, once per `label` (a date is a good one): the reconciliation
+   * for holders that went stale. Queued in the file, so it carries on across restarts, and the
+   * same label asked again does nothing. Returns how many were queued.
+   */
+  rereadAllHolders(label: string): number {
+    if (!this.multicall) {
+      this.opts.log(`Holders: not reading them all again (${label}): this chain has no Multicall3, so it would be a call per record`);
+      return 0;
+    }
+    if (!this.advisories.rereadHolders(label, this.store.identities.keys())) return 0;
+    this.rereadLeft = this.advisories.reread.size;
+    this.opts.log(`Holders: reading all ${this.rereadLeft} again (${label}), a hundred to a call`);
+    return this.rereadLeft;
   }
 
   private backingOff(ubid: Hex, now: number): boolean {
@@ -683,7 +722,7 @@ export class ViewCache {
       });
       break;
     }
-    this.readUnheld();
+    this.readHoldersOnly();
     while (this.inflightBatches < this.opts.concurrency) {
       const ids = this.nextBatch();
       if (ids.length === 0) {

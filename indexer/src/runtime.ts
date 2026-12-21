@@ -50,6 +50,8 @@ export interface RuntimeOptions extends ChainInfo {
   enrichmentMode?: "off" | "events" | "bulk";
   /** Out-of-date cards read again per hour in `events` mode (views.ts backfillPerHour); 0 is off. */
   cardBackfillPerHour?: number;
+  /** Read every record's holder again, once per label (views.ts rereadAllHolders). Unset: never. */
+  rereadHolders?: string;
   timestampBackfill?: boolean;
   beforeSync?: () => Promise<void>;
   rpcBudget?: () => ReturnType<RpcBudget["snapshot"]>;
@@ -150,6 +152,7 @@ export class ChainRuntime implements ChainInfo {
       onGap: () => this.tokens.gap(),
       wantsAll: (address) => { const state = this.tokens.listing(address)?.state; return state === "listed" || state === "listing"; },
     });
+    if (o.rereadHolders && this.enrichmentMode !== "off") this.views.rereadAllHolders(o.rereadHolders);
     if (this.offline) this.state = "paused";
     else if (!o.ingester) this.state = "live"; // a store fed by someone else (tests): nothing to sync
   }
