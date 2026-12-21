@@ -4,7 +4,7 @@ import { ACCOUNT_STANDARDS, ATTESTATION_TYPE_NAMES, AttestationType, Standard, S
 import { shownPicture } from "./pictures.js";
 import type { ListingState, TokenInventory } from "./tokens.js";
 import type { IdentityView, ViewCache } from "./views.js";
-import { registrationOf, type IdentityOrder, type IdentityRef, type ReadModel } from "./readmodel.js";
+import { registrationOf, type CollectionRef, type IdentityOrder, type IdentityRef, type ReadModel } from "./readmodel.js";
 
 /**
  * The read side as questions, not dumps: a page of identities, the hits for a search box, what
@@ -608,6 +608,43 @@ function collectionRow(c: ChainScope, address: Address, ids: IdentityState[]): C
   };
 }
 
+const NOT_COLLECTIONS = [...ACCOUNT_STANDARDS];
+const collectionName = (c: ChainScope, address: Address) => {
+  const facts = c.views.advisories.contract(address);
+  return facts?.collection?.name ?? facts?.name ?? `${address.slice(0, 6)}…${address.slice(-4)}`;
+};
+
+/** A collection's row from its line of the table: the same row `collectionRow` makes from the identities. */
+function collectionFromTable(c: ChainScope, g: CollectionRef): CollectionRow {
+  const facts = c.views.advisories.contract(g.address);
+  // The newest tokens' pictures, read a hundred identities at a time until four are found.
+  const previews: string[] = [];
+  for (let skip = 0; previews.length < PREVIEWS && skip < g.identities; skip += 100) {
+    for (const ubid of c.readModel!.newestOf(g.address, NOT_COLLECTIONS, 100, skip)) {
+      const id = c.store.identities.get(ubid);
+      const image = id ? c.views.summary(id).card?.image : null;
+      if (image && !previews.includes(image)) previews.push(image);
+      if (previews.length === PREVIEWS) break;
+    }
+  }
+  return {
+    chain: c.slug,
+    address: g.address,
+    name: collectionName(c, g.address),
+    description: facts?.collection?.description ?? null,
+    image: shownPicture(facts?.collection?.image ?? previews[0] ?? null),
+    externalLink: facts?.collection?.externalLink ?? null,
+    standardName: STANDARD_NAMES[g.standard],
+    identities: g.identities,
+    registered: g.registered,
+    previews: previews.map((p) => shownPicture(p)!),
+    latest: g.latest,
+    listing: c.tokens?.listing(g.address) ?? null,
+  };
+}
+
+const tabled = (chains: ChainScope[]) => chains.every((c) => c.readModel && (c.readModel.flush(), c.readModel.usable));
+
 /**
  * A page of collections, the biggest first (most identities; a tie goes to the one with the
  * newer identity). `sort=newest` puts the one with the newest identity first. `q` matches the
@@ -616,6 +653,15 @@ function collectionRow(c: ChainScope, address: Address, ids: IdentityState[]): C
 export function listCollections(chains: ChainScope[], p: URLSearchParams): Page<CollectionRow> {
   const { limit, offset } = paging(p);
   const q = p.get("q")?.trim().toLowerCase();
+  // From the table: one grouped query for what the list is filtered and ordered by, and a full
+  // row (its pictures) for the collections on the page only.
+  if (tabled(chains)) {
+    let found = chains.flatMap((c) => c.readModel!.collections(NOT_COLLECTIONS).map((g) => ({ c, g, name: collectionName(c, g.address) })));
+    if (q) found = found.filter(({ g, name }) => g.address.startsWith(q) || name.toLowerCase().includes(q));
+    const newerOf = (a: (typeof found)[number], b: (typeof found)[number]) => (b.g.time ?? 0) - (a.g.time ?? 0) || newestFirst(a.g.latest, b.g.latest);
+    found.sort(p.get("sort") === "newest" ? newerOf : (a, b) => b.g.identities - a.g.identities || newerOf(a, b));
+    return { items: found.slice(offset, offset + limit).map(({ c, g }) => collectionFromTable(c, g)), total: found.length, offset, limit };
+  }
   let rows = collections(chains);
   if (q) rows = rows.filter(({ row }) => row.address.startsWith(q) || row.name.toLowerCase().includes(q));
   const time = ({ c, row }: { c: ChainScope; row: CollectionRow }) => c.timeOf(row.latest) ?? 0;
@@ -628,6 +674,7 @@ export function listCollections(chains: ChainScope[], p: URLSearchParams): Page<
 export function collectionView(chains: ChainScope[], raw: string): CollectionRow[] {
   const address = raw.toLowerCase() as Address;
   return chains.flatMap((c) => {
+    if (c.readModel && (c.readModel.flush(), c.readModel.usable)) return c.readModel.collections(NOT_COLLECTIONS, address).map((g) => collectionFromTable(c, g));
     const ids = [...c.store.identities.values()].filter((i) => i.boundAddress === address && !ACCOUNT_STANDARDS.has(i.standard));
     return ids.length ? [collectionRow(c, address, ids)] : [];
   });

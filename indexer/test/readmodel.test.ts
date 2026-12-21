@@ -2,7 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import type { Address, Hex, PublicClient } from "viem";
 import { ProjectionStore, type LogEvent } from "../src/projection.js";
-import { addressView, listAttestations, listIdentities, type ChainScope } from "../src/queries.js";
+import { addressView, collectionView, listAttestations, listCollections, listIdentities, type ChainScope } from "../src/queries.js";
 import { followHolders, ReadModel } from "../src/readmodel.js";
 import { AttestationType, computeAttestationId, computeUbid, Standard } from "../src/ubid.js";
 import { ViewCache } from "../src/views.js";
@@ -58,6 +58,13 @@ function chain(slug: string, chainId: bigint, seed: number) {
   rate(address(0xd1), ubidOf(Standard.ERC721, PUNKS, 777_777n), 80);
   star(WHALE, ubidOf(Standard.ERC721, KITTIES, 888_888n));
   views.advisories.write({ holders: new Map(tokens.map((id, i) => [id.ubid, { holder: i % 2 ? WHALE : address(0xb2 + i), ownerless: false, at: 1 }])) });
+  // Pictures for some tokens, a name for one collection, and a third collection under two standards.
+  views.advisories.write({
+    cards: new Map(tokens.filter((_, i) => i % 2 === 0).map((id, i) => [id.ubid, { key: "k", card: { image: `https://example.com/${seed}-${i % 5}.png`, name: null, description: null, source: "token" as const }, at: 1 }])),
+    contracts: new Map([[PUNKS, { trustBase: null, name: "DemoPunks", collection: null, at: 1 }]]),
+  });
+  register(Standard.ERC1155, address(0xa3), 1n);
+  register(Standard.ERC721, address(0xa3), 2n);
   model.ready();
 
   const scope: ChainScope = { slug, label: slug, store, views, timeOf, readModel: model };
@@ -147,6 +154,26 @@ describe("the statements table", () => {
   });
 });
 
+describe("collections, from the table", () => {
+  it("lists the same collections with the same rows in the same order, and answers for one the same", () => {
+    const a = chain("alpha", 1n, 1);
+    const b = chain("beta", 2n, 2);
+    for (const [scopes, plains] of [[[a.scope], [a.plain]], [[b.scope], [b.plain]], [[a.scope, b.scope], [a.plain, b.plain]]] as const) {
+      for (const q of ["", "sort=newest", "limit=1", "limit=1&offset=1", "limit=2&offset=1&sort=newest", "q=demo", "q=0x0000", "q=nothing"]) {
+        expect(listCollections([...scopes], new URLSearchParams(q)), q).toEqual(listCollections([...plains], new URLSearchParams(q)));
+      }
+      for (const contract of [PUNKS, KITTIES, address(0xa3), address(0x99), WHALE]) {
+        expect(collectionView([...scopes], contract), contract).toEqual(collectionView([...plains], contract));
+      }
+    }
+    // The rows carry something to compare: pictures, a name, counts.
+    const punks = collectionView([a.scope], PUNKS)[0];
+    expect(punks.name).toBe("DemoPunks");
+    expect(punks.previews.length).toBeGreaterThan(0);
+    expect(punks.registered).toBe(1);
+  });
+});
+
 describe("the identities table", () => {
   it("answers every list the store answers, with the same rows in the same order, on one chain and across two", () => {
     const a = chain("alpha", 1n, 1);
@@ -156,7 +183,7 @@ describe("the identities table", () => {
     same([a.scope, b.scope], [a.plain, b.plain]);
     same([b.scope, a.scope], [b.plain, a.plain]);
     // And the lists it has no columns for still come from the store.
-    expect(listIdentities([a.scope], new URLSearchParams("sort=name")).total).toBe(18);
+    expect(listIdentities([a.scope], new URLSearchParams("sort=name")).total).toBe(20);
     expect(listIdentities([a.scope], new URLSearchParams(`q=${PUNKS.slice(0, 12)}`)).total).toBeGreaterThan(0);
   });
 
@@ -178,7 +205,7 @@ describe("the identities table", () => {
   it("is trusted after a restart when it was built from this log, built again when it wasn't, and after the store is emptied", () => {
     const a = chain("alpha", 1n, 1);
     const rows = () => (a.db.prepare("SELECT COUNT(*) AS n FROM rm_identities").get() as { n: number }).n;
-    expect(rows()).toBe(18);
+    expect(rows()).toBe(20);
     const lines: string[] = [];
     const again = () => new ReadModel(a.db, a.store, (id) => a.views.holder(id), a.scope.timeOf, () => `${a.stamp.events}`, (l) => lines.push(l));
     // The same log: the table stands as it is.
@@ -187,7 +214,7 @@ describe("the identities table", () => {
     // Events the table never saw (the process stopped between an event and its row): built again.
     a.stamp.events++;
     again().ready();
-    expect(lines.join()).toContain("18 identities and");
+    expect(lines.join()).toContain("20 identities and");
     // A reorg empties the store and folds a shorter log: the next list is the new store's.
     const kept = [...a.store.identities.values()].slice(0, 3);
     a.store.reset();

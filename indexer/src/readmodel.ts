@@ -95,6 +95,16 @@ const STATEMENT_INDEXES: [string, string][] = [
   ["rm_attestations_standard", "standard, block DESC, log_index DESC"],
 ];
 
+export interface CollectionRef {
+  address: Address;
+  identities: number;
+  registered: number;
+  latest: OrderKey;
+  /** The newest identity's block time. */
+  time: number | null;
+  standard: number;
+}
+
 export interface StatementFilter {
   types?: number[];
   /** The standard of the identity the statement is about. */
@@ -315,6 +325,39 @@ export class ReadModel {
     this.countUndated();
     this.log(`Read model: ${wrong.length + gone.length} identity rows differed from the store and were rewritten (first: ${wrong[0]?.ubid ?? gone[0]})`);
     return wrong.length + gone.length;
+  }
+
+  /**
+   * The contracts identities are bound to, each with what a list of collections says and orders
+   * by: how many identities, how many minted, the newest one, and the standard most are bound
+   * under (the earliest-seen of them on a tie). `exclude` are the standards that aren't
+   * collections; `bound` asks about one contract.
+   */
+  collections(exclude: number[], bound?: string): CollectionRef[] {
+    this.flush();
+    const not = exclude.length ? `standard NOT IN (${exclude.map(() => "?").join(",")})` : "1";
+    const one = bound ? " AND bound = ?" : "";
+    const args = bound ? [...exclude, bound] : exclude;
+    // (block, index) as one number, so MAX and MIN pick a row's pair together. An index is under a million.
+    const key = "created_block * 1000000 + created_index";
+    const groups = this.db.prepare(`SELECT bound, COUNT(*) AS n, SUM(registration = 'registered') AS minted, MAX(${key}) AS newest, MAX(created_time) AS time FROM rm_identities WHERE ${not}${one} GROUP BY bound`).all(...args) as { bound: Address; n: number; minted: number; newest: number; time: number | null }[];
+    const standards = this.db.prepare(`SELECT bound, standard, COUNT(*) AS n, MIN(${key}) AS first FROM rm_identities WHERE ${not}${one} GROUP BY bound, standard`).all(...args) as { bound: Address; standard: number; n: number; first: number }[];
+    const most = new Map<Address, { standard: number; n: number; first: number }>();
+    for (const s of standards) {
+      const best = most.get(s.bound);
+      if (!best || s.n > best.n || (s.n === best.n && s.first < best.first)) most.set(s.bound, s);
+    }
+    return groups.map((g) => ({
+      address: g.bound, identities: g.n, registered: g.minted, time: g.time,
+      latest: { blockNumber: BigInt(Math.floor(g.newest / 1_000_000)), logIndex: g.newest % 1_000_000 },
+      standard: most.get(g.bound)!.standard,
+    }));
+  }
+
+  /** A collection's identities, newest first: `take` UBIDs after the first `skip`. */
+  newestOf(bound: string, exclude: number[], take: number, skip: number): Hex[] {
+    const not = exclude.length ? ` AND standard NOT IN (${exclude.map(() => "?").join(",")})` : "";
+    return (this.db.prepare(`SELECT ubid FROM rm_identities WHERE bound = ?${not} ORDER BY created_block DESC, created_index DESC LIMIT ? OFFSET ?`).all(bound, ...exclude, take, skip) as { ubid: Hex }[]).map((r) => r.ubid);
   }
 
   /** How many identities match, without their rows. */
