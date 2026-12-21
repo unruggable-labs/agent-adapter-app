@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync } from "node:fs";
-import { readFile, writeFile, rename } from "node:fs/promises";
+import { mkdirSync, readFileSync } from "node:fs";
+import { readdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 /**
@@ -65,11 +65,25 @@ const PUBLIC_HOSTS = new Set([
   "ipfs.io", "dweb.link", "w3s.link", "nftstorage.link", "cloudflare-ipfs.com", "cf-ipfs.com", "4everland.io",
 ]);
 
-/** Where fetched content is kept. Without this the cache is memory-only (the demo, the tests). */
-export function configureGatewayCache(dir: string): void {
+/** The cache is checked against its size limit this often. */
+const PRUNE_EVERY_MS = 6 * 60 * 60_000;
+let pruneTimer: ReturnType<typeof setInterval> | null = null;
+
+/**
+ * Where fetched content is kept, and the most it may take: past `maxBytes` the oldest files go
+ * until it is back under nine tenths of it. Without this the cache is memory-only (the demo, the
+ * tests). The cache only ever grew before (14 GB by Dec 2026), and a full disk stops every write
+ * the indexer makes.
+ */
+export function configureGatewayCache(dir: string, maxBytes = 10 * 1024 ** 3): void {
   mkdirSync(dir, { recursive: true });
   cacheDir = dir;
-  sweep(dir);
+  if (pruneTimer) clearInterval(pruneTimer);
+  // Off the start-up path: it stats every file, and there are tens of thousands.
+  const run = () => void pruneCache(dir, maxBytes).catch(() => {});
+  setTimeout(run, 30_000).unref?.();
+  pruneTimer = setInterval(run, PRUNE_EVERY_MS);
+  pruneTimer.unref?.();
   try {
     for (const [cid, base] of Object.entries(JSON.parse(readFileSync(join(dir, SOURCES_FILE), "utf8")) as Record<string, string>)) sources.set(cid, base);
   } catch {
@@ -138,7 +152,12 @@ export function proxyPath(uri: string): string | null {
   return c ? `/${c.scheme}/${c.path}` : null;
 }
 
-export async function fetchContent(scheme: Scheme, path: string, priority = false): Promise<Content | null> {
+/**
+ * `keep` says whether what was fetched is worth a place in the cache; everything is, unless the
+ * caller says otherwise. The public /ipfs and /ar routes serve pictures only and keep pictures
+ * only, so asking them for any path on IPFS is not a way to fill the disk.
+ */
+export async function fetchContent(scheme: Scheme, path: string, priority = false, keep: (c: Content) => boolean = () => true): Promise<Content | null> {
   const key = `${scheme}/${path}`;
   const cached = await readCache(key);
   if (cached) return cached;
@@ -154,8 +173,9 @@ export async function fetchContent(scheme: Scheme, path: string, priority = fals
   }
   const task = withSlot(() => fetchFromGateways(scheme, path), priority, key)
     .then(async ({ got, answered }) => {
-      if (got) await writeCache(key, got);
-      else if (answered) {
+      if (got) {
+        if (keep(got)) await writeCache(key, got);
+      } else if (answered) {
         if (misses.size > 10_000) misses.clear();
         misses.set(key, Date.now());
       }
@@ -243,14 +263,33 @@ async function writeCache(key: string, content: Content): Promise<void> {
   }
 }
 
-function sweep(dir: string): void {
-  const cutoff = Date.now() - SWEEP_AFTER_MS;
-  try {
-    for (const name of readdirSync(dir)) {
-      const f = join(dir, name);
-      if (existsSync(f) && statSync(f).mtimeMs < cutoff) unlinkSync(f);
-    }
-  } catch {
-    // best effort
+/**
+ * Keep the cache inside its limit: files untouched for longer than SWEEP_AFTER_MS go, then the
+ * oldest of the rest until the total is under nine tenths of `maxBytes`. A file and its `.json`
+ * (the type) go together. Returns what it removed. Everything here can be fetched again.
+ */
+export async function pruneCache(dir: string, maxBytes: number, now = Date.now()): Promise<{ files: number; bytes: number }> {
+  const entries = new Map<string, { size: number; at: number }>();
+  for (const name of await readdir(dir)) {
+    if (name === SOURCES_FILE || name.endsWith(".tmp")) continue;
+    const s = await stat(join(dir, name)).catch(() => null);
+    if (!s?.isFile()) continue;
+    const base = name.endsWith(".json") ? name.slice(0, -5) : name;
+    const e = entries.get(base) ?? { size: 0, at: 0 };
+    entries.set(base, { size: e.size + s.size, at: Math.max(e.at, s.mtimeMs) });
   }
+  let total = [...entries.values()].reduce((n, e) => n + e.size, 0);
+  const removed = { files: 0, bytes: 0 };
+  const cutoff = now - SWEEP_AFTER_MS;
+  // Over the limit, it comes down to nine tenths of it, so the next file in doesn't start this again.
+  const target = total > maxBytes ? maxBytes * 0.9 : Infinity;
+  for (const [base, e] of [...entries].sort((a, b) => a[1].at - b[1].at)) {
+    if (e.at >= cutoff && total <= target) break;
+    await Promise.all([unlink(join(dir, base)).catch(() => {}), unlink(join(dir, `${base}.json`)).catch(() => {})]);
+    total -= e.size;
+    removed.files++;
+    removed.bytes += e.size;
+  }
+  if (removed.files) console.log(`Gateway cache: removed ${removed.files} of the oldest documents (${Math.round(removed.bytes / 1024 ** 2)} MB), ${Math.round(total / 1024 ** 2)} MB kept`);
+  return removed;
 }

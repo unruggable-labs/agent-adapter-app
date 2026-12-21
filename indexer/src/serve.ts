@@ -112,7 +112,7 @@ async function main() {
 
   const dataDir = process.env.ADAPTER_DATA_DIR ?? fileURLToPath(new URL("../data", import.meta.url));
   mkdirSync(dataDir, { recursive: true });
-  configureGatewayCache(join(dataDir, "cache")); // ipfs/ar content, under its address
+  configureGatewayCache(join(dataDir, "cache"), gatewayCacheBytes()); // ipfs/ar content, under its address
   configurePictures(join(dataDir, "pictures")); // our small copy of every picture shown (pictures.ts)
 
   // Fail closed until an operator explicitly sets a spending boundary.
@@ -147,6 +147,14 @@ async function main() {
   const port = several ? HUB_PORT : NETWORKS[names[0]].port;
   startServer(chains, port, { failed, dataDir });
   console.log(`API + UI for ${chains.map((c) => c.slug).join(", ")} on http://127.0.0.1:${port}`);
+}
+
+/** GATEWAY_CACHE_MAX_GB: the most disk the ipfs/ar cache may take before its oldest documents go. 10 unless set. */
+function gatewayCacheBytes(): number {
+  const raw = process.env.GATEWAY_CACHE_MAX_GB ?? "10";
+  const n = Number(raw);
+  if (raw.trim() === "" || !Number.isFinite(n) || n <= 0) throw new Error(`GATEWAY_CACHE_MAX_GB must be a number of gigabytes above 0 (got "${raw}")`);
+  return n * 1024 ** 3;
 }
 
 /** Enrichment is opt-in; enabling indexing alone never bootstraps every existing profile. */

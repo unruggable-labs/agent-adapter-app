@@ -188,7 +188,7 @@ export function startServer(chains: ChainRuntime[], port: number, opts: ServerOp
       // construction, so the browser may keep them forever. Images only: this is not an open proxy.
       let c: RegExpExecArray | null;
       if ((c = /^\/(ipfs|ar)\/([A-Za-z0-9._~!$&'()*+,;=:@%\/-]+)$/.exec(url.pathname)) && !c[2].includes("..")) {
-        const got = await fetchContent(c[1] as "ipfs" | "ar", c[2], true);
+        const got = await fetchContent(c[1] as "ipfs" | "ar", c[2], true, (content) => /^image\//.test(content.type));
         if (!got) return send(404, "text/plain", "not available from any gateway right now");
         if (!/^image\//.test(got.type)) return send(415, "text/plain", "not an image");
         return send(200, got.type, got.body, { "cache-control": "public, max-age=31536000, immutable", "x-content-type-options": "nosniff" });

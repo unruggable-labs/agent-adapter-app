@@ -131,4 +131,42 @@ describe("content gateway", () => {
     expect(b).toEqual(c);
     expect(calls).toEqual(["https://arweave.net/txid"]);
   });
+  it("keeps the cache inside its size limit, oldest documents first, a document and its type together", async () => {
+    const { mkdtempSync, writeFileSync, utimesSync, readdirSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { pruneCache } = await import("../src/gateway.js");
+    const at = mkdtempSync(join(tmpdir(), "gateway-prune-"));
+    const now = Date.now();
+    const put = (name: string, bytes: number, daysOld: number) => {
+      for (const [file, size] of [[name, bytes], [`${name}.json`, 10]] as const) {
+        writeFileSync(join(at, file), Buffer.alloc(size));
+        utimesSync(join(at, file), new Date(now - daysOld * 86_400_000), new Date(now - daysOld * 86_400_000));
+      }
+    };
+    put("a", 400, 5);
+    put("b", 400, 4);
+    put("c", 400, 3);
+    put("ancient", 50, 90);
+    writeFileSync(join(at, "sources.json"), "{}");
+    // Under the limit: only what is past its age goes.
+    expect(await pruneCache(at, 5000, now)).toEqual({ files: 1, bytes: 60 });
+    expect(readdirSync(at).sort()).toEqual(["a", "a.json", "b", "b.json", "c", "c.json", "sources.json"]);
+    // Over it: the oldest go until it is under nine tenths.
+    expect((await pruneCache(at, 1000, now)).files).toBe(1);
+    expect(readdirSync(at).sort()).toEqual(["b", "b.json", "c", "c.json", "sources.json"]);
+    expect((await pruneCache(at, 1000, now)).files).toBe(0);
+  });
+
+  it("the public route's fetch keeps only what its caller says is worth keeping", async () => {
+    let asked = 0;
+    setGatewayFetch(async () => (asked++, new Response("{}", { headers: { "content-type": "application/json" } })));
+    const picturesOnly = (c: { type: string }) => /^image\//.test(c.type);
+    expect((await fetchContent("ipfs", "bafynotapicture/doc.json", true, picturesOnly))?.type).toBe("application/json");
+    await fetchContent("ipfs", "bafynotapicture/doc.json", true, picturesOnly);
+    expect(asked).toBe(2); // not kept, so asked again
+    await fetchContent("ipfs", "bafykept/doc.json");
+    await fetchContent("ipfs", "bafykept/doc.json");
+    expect(asked).toBe(3); // kept
+  });
 });
