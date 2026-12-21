@@ -109,7 +109,7 @@ runs again first. It then does this:
 ssh in as `deploy`, build the app beside the one being served (`/srv/adapter/app.build`) and
 swap it in whole, `npm ci` only where a lockfile changed, then restart the indexer instances
 one at a time, the testnet first (allowed passwordlessly via `/etc/sudoers.d/adapter`). Each
-must answer `/api/health` with 200 before the next is touched; a deploy that fails there stops,
+must answer `/api/ready` with 200 before the next is touched; a deploy that fails there stops,
 and prints the commit to go back to.
 To roll back, run Deploy again with that commit in the `sha` box.
 
@@ -143,16 +143,41 @@ take the public ports back.
 The API asks the worker for things by leaving rows in `data/<chain>.sqlite.requests` (a card
 that is out of date, the names of the tokens on a page), and shows the indexer's status from
 `data/<chain>.sqlite.status.json`, which the indexer replaces every five seconds. If that file
-goes 90 seconds without being written, `/api/health` says the indexing process has stopped
-reporting, and the site keeps serving what is stored. Both sit beside the chain's file, not in
+goes 90 seconds without being written, `/api/ready` and `/api/health` say the indexing process
+has stopped reporting, and the site keeps serving what is stored. Both sit beside the chain's file, not in
 it: the API keeps what it has read until the chain's file changes, and these change all the time.
 
-## Health
+## Health checks
 
-`/api/health` answers 200 when all is well and 503 with the reasons when it isn't: a chain that
-could not start, a poll overdue, a first sync that won't finish, the request allowance spent,
-the collection watcher failing six scans in a row, the heap near its limit, the disk over 90%.
-The deploy asks it after each restart. Nothing outside the box asks it yet.
+Two endpoints, for two askers.
+
+`/api/ready` is the plain yes or no a deploy waits on: 200, or 503. It is open, and says only
+`{"ready": true|false}` - except to the box itself, which is also told why (a chain that could
+not start, a poll overdue, a first sync that won't finish, the request allowance spent, the
+watcher failing six scans in a row, the heap near its limit, the disk over 90%).
+
+`/api/health` is for a monitor outside the box (`indexer/src/health.ts`). It needs
+`Authorization: Bearer <HEALTH_TOKEN>`: 401 and an empty body without it, 503 and an empty body
+if `HEALTH_TOKEN` isn't set at all. It answers 200 when the overall `status` is `pass` or
+`warn` and 503 when it is `fail`, with one entry in `checks` for each thing the site needs. The
+answer is kept 15 seconds, reads only what is already known, and makes no RPC request.
+
+| Check | What it is | When it isn't `pass` |
+| --- | --- | --- |
+| `database_<chain>` | The chain's SQLite file answers a query | `fail`: the file can't be read. Nothing about that chain can be shown |
+| `indexer_<chain>` | The poll for new events, by when it last succeeded (every minute) | `warn` past 150 s, or while a restart's first sync runs. `fail` past 300 s, or never: new registrations and reviews on that chain aren't appearing. The detail says if it is the RPC allowance |
+| `watcher_<chain>` | The scan of bound contracts that keeps holders current (every 5 minutes) | `warn` past 450 s, and never worse: the site runs, with holders that may be out of date |
+| `tables` | The list tables the API reads | `fail`: they aren't built (a moment during a deploy, or the indexer hasn't started) |
+| `api` | The identities list, asked in process as a page asks it | `fail`: the API isn't answering lists |
+| `disk` | Space where the data lives | `warn` at 80%, `fail` at 90%: a full disk stops every write |
+| `memory` | This process's heap against its limit | `warn` at 85%: it will be restarted soon, which takes seconds |
+
+There is no separate RPC check: asking would spend the allowance, and a poll that succeeded is
+the evidence that the RPC answers. Each instance answers for its own chains: adapterscan.com for
+the mainnets, testnet.adapterscan.com for Sepolia.
+
+`HEALTH_TOKEN` goes in `/etc/adapter.env` (`deploy/adapter.env.example`); make one with
+`openssl rand -hex 32`. Both processes of an instance read that file.
 
 ## RPC spending boundaries and stored-data-only operation
 

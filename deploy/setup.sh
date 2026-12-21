@@ -94,7 +94,7 @@ if grep -qs '^ADAPTER_SPLIT=1' /etc/adapter.env; then
     done
     $SUDO systemctl restart "adapter-api@$1"
     for i in $(seq 1 12); do
-      if curl -fsS "http://127.0.0.1:$2/api/health" 2>/dev/null; then echo; return 0; fi
+      if curl -fsS "http://127.0.0.1:$2/api/ready" 2>/dev/null; then echo; return 0; fi
       sleep 2
     done
     echo "adapter-api@$1 did not come up; last log lines:"; $SUDO journalctl -u "adapter-api@$1" -u "adapter-indexer@$1" -n 30 --no-pager; return 1

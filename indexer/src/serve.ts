@@ -182,7 +182,7 @@ function serveFiles(names: NetworkName[], several: boolean, dataDir: string): vo
       if (net.fromBlock === null) continue;
       if (!existsSync(path)) throw new Error(`${path} isn't there yet: the indexing process makes it`);
       chains.push(openChain({
-        slug: name, label: LABELS[name], host: "host" in net ? net.host : undefined, chainId: net.chainId, adapter: net.adapter,
+        slug: name, label: LABELS[name], host: "host" in net ? net.host : undefined, testnet: "testnet" in net ? net.testnet : false, chainId: net.chainId, adapter: net.adapter,
         upgradeBlock: "upgradeBlock" in net && net.upgradeBlock > net.fromBlock ? net.upgradeBlock : null,
       }, path));
     } catch (e) {

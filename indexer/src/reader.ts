@@ -82,6 +82,7 @@ export interface ChainFile {
   slug: string;
   label: string;
   host?: string;
+  testnet?: boolean;
   chainId: bigint;
   adapter: Address;
   upgradeBlock?: bigint | null;
@@ -118,6 +119,7 @@ export function openChain(info: ChainFile, path: string, opts: { timeOf?: (order
     slug: info.slug,
     label: info.label,
     host: info.host,
+    testnet: info.testnet ?? false,
     chainId: info.chainId,
     adapter: info.adapter,
     store,

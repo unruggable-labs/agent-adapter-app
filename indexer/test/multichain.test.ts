@@ -182,7 +182,7 @@ describe("one process, several sites", () => {
     expect(Buffer.from(await unchanged.arrayBuffer()).equals(blue)).toBe(true);
   }, 15_000);
 
-  it("says whether it is well: 200, or 503 with the reasons - and a request that throws is a 500, not the end of the server", async () => {
+  it("says whether it is up: 200, or 503 - with the reasons for the box itself - and a request that throws is a 500, not the end of the server", async () => {
     const c = chain("mainnet", 1n, 1000, 1);
     c.register(1, 1n);
     const runtime = new ChainRuntime({ slug: "mainnet", label: "Ethereum", store: c.store, client: quiet, adapter: ADAPTER });
@@ -190,25 +190,29 @@ describe("one process, several sites", () => {
     servers.push(well);
     await new Promise((r) => well.once("listening", r));
     const at = (s: typeof well) => `http://127.0.0.1:${(s.address() as AddressInfo).port}`;
-    const ok = await fetch(`${at(well)}/api/health`);
+    const ok = await fetch(`${at(well)}/api/ready`);
     expect(ok.status).toBe(200);
-    expect(await ok.json()).toMatchObject({ ok: true, problems: [], chains: [{ chain: "mainnet", state: "live" }] });
+    expect(await ok.json()).toMatchObject({ ready: true, problems: [], chains: [{ chain: "mainnet", state: "live" }] });
 
     // A chain that could not start is named, and the rest still serve.
     const unwell = startServer([runtime], 0, { failed: [{ slug: "base", error: "database is locked" }] });
     servers.push(unwell);
     await new Promise((r) => unwell.once("listening", r));
-    const bad = await fetch(`${at(unwell)}/api/health`);
+    const bad = await fetch(`${at(unwell)}/api/ready`);
     expect(bad.status).toBe(503);
     expect((await bad.json()).problems).toEqual([{ chain: "base", problem: "could not start: database is locked" }]);
+    // Anyone else is told yes or no, and nothing about why.
+    const outside = await fetch(`${at(unwell)}/api/ready`, { headers: { "x-forwarded-for": "203.0.113.9" } });
+    expect(outside.status).toBe(503);
+    expect(await outside.json()).toEqual({ ready: false });
     expect((await fetch(`${at(unwell)}/api/overview`)).status).toBe(200);
 
     // Something throws before the route's own try (here, the status a chain reports): that request is a 500.
     const status = runtime.status.bind(runtime);
     runtime.status = () => { throw new Error("boom"); };
-    expect((await fetch(`${at(well)}/api/health`)).status).toBe(500);
+    expect((await fetch(`${at(well)}/api/ready`)).status).toBe(500);
     runtime.status = status;
-    expect((await fetch(`${at(well)}/api/health`)).status).toBe(200);
+    expect((await fetch(`${at(well)}/api/ready`)).status).toBe(200);
     expect((await fetch(`${at(well)}//`)).status).toBe(400);
   });
 

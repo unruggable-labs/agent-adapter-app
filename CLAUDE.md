@@ -30,7 +30,8 @@ tooltips kept to the fewest sentences that do the job.
   Only the fold's own state (identities, statements, history) is in the indexer's memory;
   cards, holders and token lists are read from their rows. `npm run bench` (`scripts/bench.ts`)
   measures start and requests at a size; run it before and after changing how state is kept.
-  `/api/health` answers 200 or 503 with reasons. The event log is
+  `/api/health` (`health.ts`, bearer `HEALTH_TOKEN`) is the outside monitor's: pass, warn or
+  fail per check; `/api/ready` is the open yes or no a deploy waits on. The event log is
   kept in SQLite (`eventlog.ts`, `data/<network>.sqlite`, `node:sqlite`, no native deps): a
   restart folds from the file and syncs from its checkpoint; a reorg truncates the log at the
   fork point and refolds (`ingest.ts`). The file is a copy of the chain - delete it to re-index.
@@ -86,7 +87,7 @@ A deploy is started by hand: run the Deploy workflow on `main` (a push only runs
 It goes GitHub Action → Hetzner box shared with ens8004.xyz (a CX33: 4 vCPU, 8 GB) →
 systemd `adapter-indexer@<instance>` (on its port + 100) and `adapter-api@<instance>` (the
 public port) + Caddy. The deploy builds the app beside the live one and swaps it in, restarts
-each indexer (the API serving meanwhile) and then its API, and each must answer `/api/health`
+each indexer (the API serving meanwhile) and then its API, and each must answer `/api/ready`
 with 200; `Deploy` takes a `sha` to roll back to. One static build; the app picks its site from
 the hostname (`lib/chain.ts`): adapterscan.com is the multichain explorer (rows carry their
 `chain`, links and writes use the record's chain), testnet.adapterscan.com is Sepolia alone. Instances: `@sepolia` (8788) and `@hub` (8792, the mainnets in one process, serving

@@ -86,7 +86,7 @@ jobs:
             mv app/dist.new app/dist
             rm -rf app/dist.old
 
-            # One instance at a time: restarted, answering, and saying it is well (/api/health,
+            # One instance at a time: restarted, answering, and saying it is up (/api/ready,
             # 503 with the reasons when it isn't) before the next one is touched.
             well() { # service port - wait up to 3 minutes for its health to answer 200
               ok=""
@@ -94,9 +94,9 @@ jobs:
                 sleep 5
                 status=$(sudo systemctl is-active "$1" || true)
                 if [ "$status" = "failed" ]; then break; fi
-                code=$(curl -s -o /tmp/adapter-health.json -w "%{http_code}" "http://127.0.0.1:$2/api/health" || true)
+                code=$(curl -s -o /tmp/adapter-health.json -w "%{http_code}" "http://127.0.0.1:$2/api/ready" || true)
                 if [ "$code" = "200" ]; then ok=1; break; fi
-                # A commit from before /api/health (a roll back that far): answering is the most it can say.
+                # A commit from before /api/ready (a roll back that far): answering is the most it can say.
                 if [ "$code" = "404" ] && curl -fsS -o /dev/null "http://127.0.0.1:$2/api/overview"; then ok=1; break; fi
               done
               if [ -z "$ok" ]; then

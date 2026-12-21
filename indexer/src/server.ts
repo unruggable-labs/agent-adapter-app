@@ -12,6 +12,7 @@ import { readPicture } from "./pictures.js";
 import { limitClassOf, limitHeaders, RateLimiter } from "./ratelimit.js";
 import { attestationView, collectionView, findIdentity, listCollections, NotReady, type CollectionRow } from "./queries.js";
 import type { ApiChain } from "./service.js";
+import { healthResponse } from "./health.js";
 import type { ProjectionStore } from "./projection.js";
 import { overview as statsOverview, series as statsSeries } from "./stats.js";
 import { handleApi, toJson } from "./service.js";
@@ -81,6 +82,15 @@ function countsFor(c: ServedChain, a: Address): { bound: number; statements: num
   return { bound: store.identitiesBoundTo(a).length, statements: [...store.attestations.values()].filter((s) => s.attester === a && !s.revoked).length };
 }
 
+/** The deployed commit: the deploy writes it to REVISION at the repo's root. */
+const VERSION = (() => {
+  try {
+    return readFileSync(join(here, "..", "..", "REVISION"), "utf8").trim() || "unknown";
+  } catch {
+    return process.env.GIT_COMMIT ?? "unknown";
+  }
+})();
+
 /** Disk and heap past these are a problem to hear about while there is still room to act. */
 const DISK_FULL = 0.9;
 const HEAP_FULL = 0.85;
@@ -109,6 +119,7 @@ function processProblems(dataDir?: string): string[] {
  */
 export interface ServedChain extends ApiChain {
   host?: string;
+  testnet?: boolean;
   problems(): string[];
   start?(): void;
 }
@@ -152,21 +163,37 @@ export function startServer(chains: ServedChain[], port: number, opts: ServerOpt
     const host = (req.headers["x-forwarded-host"] as string | undefined) ?? req.headers.host ?? "localhost";
     const proto = (req.headers["x-forwarded-proto"] as string | undefined) ?? (host.startsWith("localhost") || host.startsWith("127.") ? "http" : "https");
     const origin = `${proto}://${host}`;
-    // ---- is it well? 200 when it is, 503 with the reasons when it isn't: what a monitor asks.
-    // Before the fair-use limit, so the check itself is never the thing refused.
+    // ---- is it working? For the monitor outside the box (health.ts): each thing the site needs,
+    // checked, behind the bearer token in HEALTH_TOKEN. Before the fair-use limit, so the check
+    // itself is never the thing refused.
     if (url.pathname === "/api/health") {
+      const seen = scopeFor(host);
+      const { code, body } = await healthResponse(seen, req.headers.authorization, {
+        token: process.env.HEALTH_TOKEN, failed: opts.failed, dataDir: opts.dataDir, version: VERSION,
+        service: process.env.HEALTH_SERVICE ?? (seen.every((c) => c.testnet) ? "adapterscan-testnet" : "adapterscan"),
+      });
+      res.writeHead(code, { "content-type": "application/json", "cache-control": "no-store" });
+      res.end(body);
+      return;
+    }
+    // ---- is it up? The plain yes or no a deploy waits on: 200, or 503. Open, and so it says
+    // nothing more - except to the box itself, which is told why (a deploy prints it).
+    if (url.pathname === "/api/ready") {
       const seen = scopeFor(host);
       const problems = [
         ...(opts.failed ?? []).map((f) => ({ chain: f.slug, problem: `could not start: ${f.error}` })),
         ...seen.flatMap((c) => c.problems().map((problem) => ({ chain: c.slug, problem }))),
         ...processProblems(opts.dataDir).map((problem) => ({ chain: null, problem })),
       ];
-      res.writeHead(problems.length ? 503 : 200, { "content-type": "application/json", "cache-control": "no-store", "access-control-allow-origin": "*" });
+      const ours = limiter.callerOf(req) === null;
+      res.writeHead(problems.length ? 503 : 200, { "content-type": "application/json", "cache-control": "no-store" });
       res.end(toJson({
-        ok: problems.length === 0,
-        problems,
-        chains: seen.map((c) => { const s = c.status(); return { chain: c.slug, state: s.state, syncedTo: s.syncedTo, head: s.head, lastSyncAt: s.lastSyncAt, watcher: s.watcher ?? null }; }),
-        uptimeSeconds: Math.round((Date.now() - startedAt) / 1000),
+        ready: problems.length === 0,
+        ...(ours ? {
+          problems,
+          chains: seen.map((c) => { const s = c.status(); return { chain: c.slug, state: s.state, syncedTo: s.syncedTo, head: s.head, lastSyncAt: s.lastSyncAt, watcher: s.watcher ?? null }; }),
+          uptimeSeconds: Math.round((Date.now() - startedAt) / 1000),
+        } : {}),
       }));
       return;
     }
