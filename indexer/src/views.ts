@@ -312,7 +312,14 @@ export class ViewCache extends ViewReader {
 
   /** The candidates, newest first: the order unread identities are taken in. */
   private candidates(): IdentityState[] {
-    const pool = new Set<Hex>([...this.keyChanged, ...this.incomplete, ...this.pendingCards]);
+    const pool = new Set<Hex>([...this.keyChanged, ...this.incomplete]);
+    // A pending card is a candidate when its wait is up, not before: there can be thousands of
+    // them (registration files that aren't there), each due once in hours.
+    const now = Date.now();
+    for (const ubid of this.pendingCards) {
+      const m = this.advisories.cardMeta(ubid);
+      if (!m || now - m.at >= (m.wait ?? this.opts.missStaleMs)) pool.add(ubid);
+    }
     for (const [address, ubids] of this.byMarkedContract) {
       if (!this.dirty.contracts.has(address)) this.byMarkedContract.delete(address);
       else for (const u of ubids) pool.add(u);
