@@ -158,7 +158,7 @@ export class ChainRuntime implements ChainInfo {
       this.readModel.ready();
       // The backstop: a few hundred rows a minute checked against the store, so a change nothing
       // reported is found within the hour and said in the log.
-      const check = setInterval(() => { try { this.readModel!.reconcile(RECONCILE_ROWS); } catch (e) { this.say(`Read model: check failed: ${firstLine(e)}`); } }, 60_000);
+      const check = setInterval(() => { try { this.readModel!.reconcile(RECONCILE_ROWS); this.readModel!.reconcileStatements(RECONCILE_ROWS); } catch (e) { this.say(`Read model: check failed: ${firstLine(e)}`); } }, 60_000);
       check.unref?.();
     }
     this.tokensMs = o.tokensMs ?? 30_000;

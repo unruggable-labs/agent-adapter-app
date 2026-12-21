@@ -186,6 +186,11 @@ export class ProjectionStore {
     this.generation++;
   }
 
+  /** Every statement made about one UBID, in log order - whether or not an identity has that UBID. */
+  attestationsAbout(ubid: Hex): readonly AttestationRecord[] {
+    return this.attestationsByUbid.get(ubid) ?? [];
+  }
+
   /** How many times the store has been emptied (reset): a table built from it before then is not this store's. */
   generation = 0;
   private touched = new Set<Hex>();

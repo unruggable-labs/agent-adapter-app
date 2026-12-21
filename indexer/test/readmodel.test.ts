@@ -2,7 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import type { Address, Hex, PublicClient } from "viem";
 import { ProjectionStore, type LogEvent } from "../src/projection.js";
-import { listIdentities, type ChainScope } from "../src/queries.js";
+import { addressView, listAttestations, listIdentities, type ChainScope } from "../src/queries.js";
 import { followHolders, ReadModel } from "../src/readmodel.js";
 import { AttestationType, computeAttestationId, computeUbid, Standard } from "../src/ubid.js";
 import { ViewCache } from "../src/views.js";
@@ -49,6 +49,14 @@ function chain(slug: string, chainId: bigint, seed: number) {
   const tokens = [...store.identities.values()].filter((i) => i.standard === Standard.ERC721);
   tokens.forEach((id, i) => { for (let s = 0; s < (i * seed) % 4; s++) star(address(0xd0 + s), id.ubid); });
   star(address(0xd0), tokens[1].ubid, "0x00"); // and one taken back
+  // Ratings, some by the whale, and statements about UBIDs nobody has registered.
+  const rate = (attester: Address, ubid: Hex, score: number) => {
+    const data = `0x${score.toString(16).padStart(2, "0")}` as Hex;
+    apply("Attested", { attester, attestationType: AttestationType.RATING, ubid, attestationId: computeAttestationId(chainId, ADAPTER, attester, ubid, AttestationType.RATING, BigInt(block), ZERO32, data), variant: ZERO32, data });
+  };
+  tokens.forEach((id, i) => { if (i % 3 === 0) rate(WHALE, id.ubid, 50 + i); });
+  rate(address(0xd1), ubidOf(Standard.ERC721, PUNKS, 777_777n), 80);
+  star(WHALE, ubidOf(Standard.ERC721, KITTIES, 888_888n));
   views.advisories.write({ holders: new Map(tokens.map((id, i) => [id.ubid, { holder: i % 2 ? WHALE : address(0xb2 + i), ownerless: false, at: 1 }])) });
   model.ready();
 
@@ -75,6 +83,69 @@ function same(scopes: ChainScope[], plains: ChainScope[]) {
     expect(fromTable.items.map((i) => `${i.chain}:${i.ubid}`), q).toEqual(fromStore.items.map((i) => `${i.chain}:${i.ubid}`));
   }
 }
+
+const STATEMENT_QUERIES = [
+  "", "limit=5", "limit=5&offset=5", "limit=9&offset=40", "limit=200",
+  "type=STAR", "type=RATING", "type=STAR,RATING", "type=NOPE", "standard=ERC721", "standard=ACCOUNT",
+  `attester=${WHALE}`, `attester=${WHALE}&type=RATING&limit=3&offset=1`, `attester=${address(0xd0)}`, `attester=${address(0x99)}`,
+  "resolution=resolved", "resolution=unresolved", "resolution=unresolved&type=STAR",
+];
+
+function sameStatements(scopes: ChainScope[], plains: ChainScope[], extra: string[] = []) {
+  for (const q of [...STATEMENT_QUERIES, ...extra]) {
+    const fromTable = listAttestations(scopes, new URLSearchParams(q));
+    const fromStore = listAttestations(plains, new URLSearchParams(q));
+    expect(fromTable.total, q).toBe(fromStore.total);
+    expect(fromTable.items.map((a) => `${a.chain}:${a.attestationId}`), q).toEqual(fromStore.items.map((a) => `${a.chain}:${a.attestationId}`));
+  }
+}
+
+describe("the statements table", () => {
+  it("answers every list of statements the store answers, the same rows in the same order, on one chain and across two", () => {
+    const a = chain("alpha", 1n, 1);
+    const b = chain("beta", 2n, 2);
+    const about = [`ubid=${a.tokens[3].ubid}`, `ubid=${a.tokens[3].ubid}&type=STAR`];
+    sameStatements([a.scope], [a.plain], about);
+    sameStatements([b.scope], [b.plain]);
+    sameStatements([a.scope, b.scope], [a.plain, b.plain], about);
+    sameStatements([b.scope, a.scope], [b.plain, a.plain]);
+    // A date range is still the store's to answer.
+    expect(listAttestations([a.scope], new URLSearchParams("from=1&to=9999999999")).total).toBe(listAttestations([a.plain], new URLSearchParams("from=1&to=9999999999")).total);
+  });
+
+  it("follows the store: a new statement is in the next list, and one about a UBID becomes resolved when that UBID is registered", () => {
+    const a = chain("alpha", 1n, 1);
+    const orphan = a.ubidOf(Standard.ERC721, PUNKS, 777_777n);
+    expect(listAttestations([a.scope], new URLSearchParams("resolution=unresolved")).items.map((s) => s.ubid)).toContain(orphan);
+    a.register(Standard.ERC721, PUNKS, 777_777n);
+    expect(listAttestations([a.scope], new URLSearchParams("resolution=unresolved")).items.map((s) => s.ubid)).not.toContain(orphan);
+    expect(listAttestations([a.scope], new URLSearchParams(`ubid=${orphan}&standard=ERC721`)).total).toBe(1);
+    a.star(address(0xf7), orphan);
+    expect(listAttestations([a.scope], new URLSearchParams("limit=1")).items[0].ubid).toBe(orphan);
+    sameStatements([a.scope], [a.plain]);
+    expect(a.model.reconcileStatements(1000)).toBe(0);
+    // And a row that differs is found and rewritten.
+    a.db.prepare("UPDATE rm_attestations SET attester = 'nobody' WHERE ubid = ?").run(orphan);
+    expect(a.model.reconcileStatements(1000)).toBe(2);
+    sameStatements([a.scope], [a.plain]);
+  });
+
+  it("an address's answer is the same from the tables as from the store", () => {
+    const a = chain("alpha", 1n, 1);
+    const b = chain("beta", 2n, 2);
+    for (const who of [WHALE, address(0xd0), address(0xc1), PUNKS, address(0x99)]) {
+      for (const [scopes, plains] of [[[a.scope], [a.plain]], [[a.scope, b.scope], [a.plain, b.plain]]] as const) {
+        const t = addressView([...scopes], who);
+        const s = addressView([...plains], who);
+        const shape = (v: typeof t) => ({
+          chains: v.chains, holdsTotal: v.holdsTotal, namedByTotal: v.namedByTotal, boundHereTotal: v.boundHereTotal, statementsTotal: v.statementsTotal,
+          holds: v.holds.map((i) => i.ubid), statements: v.statements.map((x) => x.attestationId), self: v.self?.ubid ?? null,
+        });
+        expect(shape(t), who).toEqual(shape(s));
+      }
+    }
+  });
+});
 
 describe("the identities table", () => {
   it("answers every list the store answers, with the same rows in the same order, on one chain and across two", () => {
@@ -116,7 +187,7 @@ describe("the identities table", () => {
     // Events the table never saw (the process stopped between an event and its row): built again.
     a.stamp.events++;
     again().ready();
-    expect(lines.join()).toContain("18 identities written");
+    expect(lines.join()).toContain("18 identities and");
     // A reorg empties the store and folds a shorter log: the next list is the new store's.
     const kept = [...a.store.identities.values()].slice(0, 3);
     a.store.reset();

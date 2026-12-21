@@ -404,9 +404,34 @@ export function listAttestations(chains: ChainScope[], p: URLSearchParams) {
   const standards = names(p, "standard");
   const attester = p.get("attester")?.toLowerCase();
   const ubid = p.get("ubid")?.toLowerCase();
-  const resolution = p.get("resolution");
+  const resolution = p.get("resolution") as "resolved" | "unresolved" | null;
   const from = p.has("from") ? Number(p.get("from")) : null;
   const to = p.has("to") ? Number(p.get("to")) : null;
+
+  // From the table where every chain keeps one, as the identities are (readmodel.ts). A date
+  // range has no column yet and is worked out from the store below.
+  if (from === null && to === null && (resolution === null || resolution === "resolved" || resolution === "unresolved") && chains.every((c) => c.readModel)) {
+    for (const c of chains) c.readModel!.flush();
+    if (chains.every((c) => c.readModel!.usable)) {
+      const numbers = (wanted: Set<string> | null, all: Record<number, string>) => (wanted ? Object.entries(all).filter(([, name]) => wanted.has(name)).map(([n]) => Number(n)) : undefined);
+      const filter = { types: numbers(types, ATTESTATION_TYPE_NAMES), standards: numbers(standards, STANDARD_NAMES), attester, ubid, resolution: resolution ?? undefined };
+      const several = chains.length > 1;
+      let total = 0;
+      const found: { c: ChainScope; ci: number; i: number; id: Hex; time: number }[] = [];
+      chains.forEach((c, ci) => {
+        const got = several ? c.readModel!.statements(filter, offset + limit) : c.readModel!.statements(filter, limit, offset);
+        total += got.total;
+        got.refs.forEach((r, i) => found.push({ c, ci, i, id: r.attestationId, time: r.time }));
+      });
+      if (several) found.sort((a, b) => b.time - a.time || a.ci - b.ci || a.i - b.i);
+      const items = (several ? found.slice(offset, offset + limit) : found).flatMap(({ c, id }) => {
+        const a = c.store.attestations.get(id);
+        return a ? [attestationRow(c, a)] : [];
+      });
+      return { items, total, offset, limit };
+    }
+  }
+
   const rows = interleave(
     chains,
     (c) => {
@@ -464,7 +489,11 @@ export function addressView(chains: ChainScope[], raw: string) {
     const w = c.store.resolveWallet(a);
     const operatesId = w?.identity ?? null;
     let namedBy = 0, holds = 0, boundHere = 0;
-    for (const i of c.store.identities.values()) {
+    if (c.readModel && (c.readModel.flush(), c.readModel.usable)) {
+      namedBy = c.readModel.count({ wallet: a, not: operatesId?.ubid });
+      holds = c.readModel.count({ holder: a });
+      boundHere = c.readModel.count({ bound: a, standards: Object.keys(STANDARD_NAMES).map(Number).filter((n) => n !== Standard.ACCOUNT) });
+    } else for (const i of c.store.identities.values()) {
       if (i.agentWallet === a && i.ubid !== operatesId?.ubid) namedBy++;
       if (i.boundAddress === a) {
         if (i.standard !== Standard.ACCOUNT) boundHere++;
@@ -483,7 +512,9 @@ export function addressView(chains: ChainScope[], raw: string) {
   const namedBy = listIdentities(chains, new URLSearchParams({ wallet: a, limit: first, ...(operates ? { not: operates.identity.ubid } : {}) }));
   const statements = listAttestations(chains, new URLSearchParams({ attester: a, limit: first }));
   const present = new Set(statements.items.map((s) => s.chain));
-  if (statements.total > statements.items.length) for (const c of chains) for (const s of c.store.attestations.values()) if (s.attester === a) { present.add(c.slug); break; }
+  if (statements.total > statements.items.length) for (const c of chains) {
+    if (c.readModel?.usable ? c.readModel.statements({ attester: a }, 0).total > 0 : [...c.store.attestations.values()].some((s) => s.attester === a)) present.add(c.slug);
+  }
   for (const b of byChain) if (b.self || b.operates || b.namedBy || b.holds || b.boundHere) present.add(b.chain);
   return {
     address: a,
