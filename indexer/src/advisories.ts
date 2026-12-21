@@ -41,6 +41,32 @@ export interface CardFact {
   at: number;
 }
 
+/**
+ * What deciding whether a card is due takes, without the card: the worker asks this of every
+ * identity on every pass, and the card itself - a name, a description, often a whole picture
+ * inline - is most of what the indexing process used to hold in memory.
+ */
+export interface CardMeta {
+  key: string;
+  at: number;
+  /** A card was found (as opposed to "looked, and there is none"). */
+  hasCard: boolean;
+  /** The registration file couldn't be fetched last time. */
+  pending: boolean;
+  /** Which URI lookups have an answer stored: undefined sources is "an earlier build's row". */
+  hasSources: boolean;
+  tokenUri: boolean;
+  agentUri: boolean;
+}
+
+const metaOf = (f: CardFact): CardMeta => ({
+  key: f.key, at: f.at, hasCard: f.card !== null, pending: !!f.card?.agentMetadataPending,
+  hasSources: f.sources !== undefined, tokenUri: !!f.sources && "tokenUri" in f.sources, agentUri: !!f.sources && "agentUri" in f.sources,
+});
+
+/** Cards read back from the file that are kept in memory: the ones a batch is working on, a page is showing. */
+const RECENT_CARDS = 2_000;
+
 export interface TxRefFact {
   found: boolean;
   at: number;
@@ -99,6 +125,8 @@ export interface AdvisoryRead {
   holder(ubid: Hex): HolderFact | null;
   contract(address: Address): ContractFacts | null;
   card(ubid: Hex): CardFact | null;
+  /** What a stored card was resolved from, without reading the card. */
+  keyOfCard(ubid: Hex): string | null;
   txRef(hash: Hex): TxRefFact | null;
 }
 
@@ -127,6 +155,10 @@ export class SqlAdvisories implements AdvisoryRead {
     return this.cards.get(ubid, () => this.readCard(ubid));
   }
 
+  keyOfCard(ubid: Hex): string | null {
+    return this.card(ubid)?.key ?? null;
+  }
+
   private readHolder(ubid: Hex): HolderFact | null {
     const r = statement(this.db, "SELECT holder, ownerless, at FROM advisory_holders WHERE ubid = ?").get(ubid) as { holder: Address | null; ownerless: number | null; at: number } | undefined;
     return r ? { holder: r.holder, ownerless: r.ownerless === null ? null : r.ownerless === 1, at: r.at } : null;
@@ -151,7 +183,13 @@ export class SqlAdvisories implements AdvisoryRead {
 export class AdvisoryStore implements AdvisoryRead {
   private readonly holders = new Map<Hex, HolderFact>();
   private readonly contracts = new Map<Address, ContractFacts>();
+  /**
+   * The cards. With a file they are in the file: here is what scheduling needs of each (`index`)
+   * and the few read back lately (`recent`). Without one - a test, the demo - they are all here.
+   */
   private readonly cards = new Map<Hex, CardFact>();
+  private readonly index = new Map<Hex, CardMeta>();
+  private readonly recent = new Map<Hex, CardFact>();
   private readonly txRefs = new Map<Hex, TxRefFact>();
   private watchCheckpoint: bigint | null = null;
   /** What is waiting to be read again (see Dirty). The worker reads these sets and empties them as reads land. */
@@ -203,8 +241,13 @@ export class AdvisoryStore implements AdvisoryRead {
     for (const r of db.prepare("SELECT address, trust_base, name, collection, at FROM advisory_contracts").all() as { address: Address; trust_base: string | null; name: string | null; collection: string | null; at: number }[]) {
       this.contracts.set(r.address, { trustBase: parse<TrustBase>(r.trust_base), name: r.name, collection: parse<Collection>(r.collection), at: r.at });
     }
-    for (const r of db.prepare("SELECT ubid, key, card, at, sources FROM advisory_cards").all() as { ubid: Hex; key: string; card: string | null; at: number; sources: string | null }[]) {
-      this.cards.set(r.ubid, { key: r.key, card: parse<Card>(r.card), at: r.at, ...(r.sources ? { sources: parse<CardSources>(r.sources)! } : {}) });
+    // What scheduling needs of each card, worked out by SQLite a row at a time: the cards stay in the file.
+    for (const r of db.prepare(
+      `SELECT ubid, key, at, card IS NOT NULL AS has_card, COALESCE(json_extract(card, '$.agentMetadataPending'), 0) AS pending,
+              sources IS NOT NULL AS has_sources, json_type(sources, '$.tokenUri') IS NOT NULL AS token_uri, json_type(sources, '$.agentUri') IS NOT NULL AS agent_uri
+       FROM advisory_cards`,
+    ).iterate() as Iterable<{ ubid: Hex; key: string; at: number; has_card: number; pending: number; has_sources: number; token_uri: number; agent_uri: number }>) {
+      this.index.set(r.ubid, { key: r.key, at: r.at, hasCard: r.has_card === 1, pending: r.pending === 1, hasSources: r.has_sources === 1, tokenUri: r.token_uri === 1, agentUri: r.agent_uri === 1 });
     }
     for (const r of db.prepare("SELECT hash, found, at FROM advisory_txrefs").all() as { hash: Hex; found: number; at: number }[]) {
       this.txRefs.set(r.hash, { found: r.found === 1, at: r.at });
@@ -222,7 +265,37 @@ export class AdvisoryStore implements AdvisoryRead {
   }
 
   card(ubid: Hex): CardFact | null {
-    return this.cards.get(ubid) ?? null;
+    if (!this.db) return this.cards.get(ubid) ?? null;
+    if (!this.index.has(ubid)) return null;
+    const had = this.recent.get(ubid);
+    if (had) return had;
+    const r = statement(this.db, "SELECT key, card, at, sources FROM advisory_cards WHERE ubid = ?").get(ubid) as { key: string; card: string | null; at: number; sources: string | null } | undefined;
+    if (!r) return null;
+    const fact: CardFact = { key: r.key, card: r.card === null ? null : (JSON.parse(r.card) as Card), at: r.at, ...(r.sources ? { sources: JSON.parse(r.sources) as CardSources } : {}) };
+    this.remember(ubid, fact);
+    return fact;
+  }
+
+  /** What scheduling needs of a card, from memory: its key, its age, whether its lookups were answered. */
+  cardMeta(ubid: Hex): CardMeta | null {
+    return this.index.get(ubid) ?? null;
+  }
+
+  keyOfCard(ubid: Hex): string | null {
+    return this.index.get(ubid)?.key ?? null;
+  }
+
+  /** One card's picture, for saving a copy of it, without keeping the card. */
+  cardImage(ubid: Hex): string | null {
+    if (!this.db) return this.cards.get(ubid)?.card?.image ?? null;
+    if (!this.index.get(ubid)?.hasCard) return null;
+    return (statement(this.db, "SELECT json_extract(card, '$.image') AS image FROM advisory_cards WHERE ubid = ?").get(ubid) as { image: string | null } | undefined)?.image ?? null;
+  }
+
+  private remember(ubid: Hex, fact: CardFact): void {
+    this.recent.delete(ubid);
+    if (this.recent.size >= RECENT_CARDS) this.recent.delete(this.recent.keys().next().value!);
+    this.recent.set(ubid, fact);
   }
 
   txRef(hash: Hex): TxRefFact | null {
@@ -258,7 +331,11 @@ export class AdvisoryStore implements AdvisoryRead {
       this.contracts.set(key, v);
     }
     const named = () => { if (batch.cards?.size || renamed.length) this.onNames?.(batch.cards?.keys() ?? [], renamed); };
-    for (const [k, v] of batch.cards ?? []) this.cards.set(k, v);
+    for (const [k, v] of batch.cards ?? []) {
+      this.index.set(k, metaOf(v));
+      if (this.db) this.remember(k, v);
+      else this.cards.set(k, v);
+    }
     for (const [k, v] of batch.txRefs ?? []) this.txRefs.set(k.toLowerCase() as Hex, v);
     if (batch.watchedTo !== undefined) this.watchCheckpoint = batch.watchedTo;
     const db = this.db;

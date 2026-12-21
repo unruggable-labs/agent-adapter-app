@@ -135,7 +135,7 @@ export class ViewReader {
    * backfill takes the rest where it is switched on.
    */
   protected cardOutdated(id: IdentityState): boolean {
-    return this.advisories.card(id.ubid)?.key !== cardKey(id);
+    return this.advisories.keyOfCard(id.ubid) !== cardKey(id);
   }
 
   /**
@@ -267,7 +267,7 @@ export class ViewCache extends ViewReader {
     this.opts = { eventOnly: false, canReadRpc: () => true, concurrency: 2, batch: 100, gapMs: 250, staleMs: 24 * 60 * 60_000, missStaleMs: 6 * 60 * 60_000, txRefBatch: 20, retryMs: 2 * 60_000, tickMs: 1000, backfillPerHour: 0, log: () => {}, ...opts };
     this.dirty = this.advisories.dirty;
     if (this.opts.eventOnly) this.initialKeys = new Map([...this.store.identities.values()].map((id) => [id.ubid, cardKey(id)]));
-    for (const id of this.store.identities.values()) if (this.advisories.card(id.ubid)?.card?.agentMetadataPending) this.pendingCards.add(id.ubid);
+    for (const id of this.store.identities.values()) if (this.advisories.cardMeta(id.ubid)?.pending) this.pendingCards.add(id.ubid);
     this.multicall = Boolean(client.chain?.contracts?.multicall3?.address);
   }
 
@@ -299,10 +299,12 @@ export class ViewCache extends ViewReader {
     // The pictures of what was read before this process started: any without a copy yet get one.
     // Collections first (few, and on the home page), then the newest records, as the lists show them.
     const ids = [...this.store.identities.values()].reverse();
-    warmPictures([
-      ...new Set(ids.map((id) => this.advisories.contract(id.boundAddress)?.collection?.image)),
-      ...ids.map((id) => this.advisories.card(id.ubid)?.card?.image),
-    ]);
+    const advisories = this.advisories;
+    // One at a time, not a list of them all: a picture can be a megabyte inline, and most already have their copy.
+    warmPictures((function* () {
+      yield* new Set(ids.map((id) => advisories.contract(id.boundAddress)?.collection?.image));
+      for (const id of ids) yield advisories.cardImage(id.ubid);
+    })());
     this.timer = setInterval(() => this.pump(), this.opts.tickMs);
     this.timer.unref?.();
     if (!this.opts.eventOnly) this.initialKeys = new Map([...this.store.identities.values()].map((id) => [id.ubid, cardKey(id)]));
@@ -466,15 +468,16 @@ export class ViewCache extends ViewReader {
 
   /** A card stored by an earlier build after the RPC never answered the token URI: not a reading. */
   private cardIncomplete(id: IdentityState): boolean {
-    const c = this.advisories.card(id.ubid);
-    return !!c && c.sources !== undefined && !("tokenUri" in c.sources);
+    const c = this.advisories.cardMeta(id.ubid);
+    return !!c && c.hasSources && !c.tokenUri;
   }
 
+  // Asked of every identity on every pass, so from what is kept in memory about each card (CardMeta), never the card.
   private cardDue(id: IdentityState, now: number): boolean {
-    const c = this.advisories.card(id.ubid);
+    const c = this.advisories.cardMeta(id.ubid);
     if (!c || c.key !== cardKey(id) || this.dirty.cards.has(id.ubid) || this.cardIncomplete(id)) return true;
-    if (c.card?.agentMetadataPending) return now - c.at >= (this.pendingWait.get(id.ubid) ?? this.opts.retryMs);
-    return now - c.at > (c.card ? this.opts.staleMs : this.opts.missStaleMs);
+    if (c.pending) return now - c.at >= (this.pendingWait.get(id.ubid) ?? this.opts.retryMs);
+    return now - c.at > (c.hasCard ? this.opts.staleMs : this.opts.missStaleMs);
   }
 
   /**
@@ -552,8 +555,8 @@ export class ViewCache extends ViewReader {
   }
 
   private httpRefreshEligible(id: IdentityState): boolean {
-    const had = this.advisories.card(id.ubid);
-    return had?.key === cardKey(id) && !!had.sources && "tokenUri" in had.sources && "agentUri" in had.sources;
+    const had = this.advisories.cardMeta(id.ubid);
+    return had?.key === cardKey(id) && had.hasSources && had.tokenUri && had.agentUri;
   }
 
   /** Event-only mode never bootstraps or sweeps the old registry after a restart. */
