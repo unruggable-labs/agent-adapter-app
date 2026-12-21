@@ -83,7 +83,7 @@ export function configureGatewayCache(dir: string, maxBytes = 10 * 1024 ** 3, pr
   // One process keeps it inside its limit; another that shares the folder (the one that only answers requests) leaves that to it.
   if (!prune) return loadSources(dir);
   // Off the start-up path: it stats every file, and there are tens of thousands.
-  const run = () => void pruneCache(dir, maxBytes).catch(() => {});
+  const run = () => void pruneCache(dir, maxBytes).then(() => writeFile(join(dir, PRUNED_FILE), String(Date.now()))).catch(() => {});
   setTimeout(run, 30_000).unref?.();
   pruneTimer = setInterval(run, PRUNE_EVERY_MS);
   pruneTimer.unref?.();
@@ -99,6 +99,18 @@ function loadSources(dir: string): void {
 }
 
 const SOURCES_FILE = "sources.json";
+/** Left in the cache folder each time a prune finishes: when, for whoever asks whether it still runs (health.ts). */
+const PRUNED_FILE = "pruned-at";
+/** When the cache was last pruned, unix ms; null if it never has been (or there is no cache folder). */
+export function prunedAt(): number | null {
+  if (!cacheDir) return null;
+  try {
+    const at = Number(readFileSync(join(cacheDir, PRUNED_FILE), "utf8"));
+    return Number.isFinite(at) && at > 0 ? at : null;
+  } catch {
+    return null;
+  }
+}
 let sourcesDirty: ReturnType<typeof setTimeout> | null = null;
 function rememberSource(cid: string, base: string): void {
   if (sources.get(cid) === base) return;
@@ -278,7 +290,7 @@ async function writeCache(key: string, content: Content): Promise<void> {
 export async function pruneCache(dir: string, maxBytes: number, now = Date.now()): Promise<{ files: number; bytes: number }> {
   const entries = new Map<string, { size: number; at: number }>();
   for (const name of await readdir(dir)) {
-    if (name === SOURCES_FILE || name.endsWith(".tmp")) continue;
+    if (name === SOURCES_FILE || name === PRUNED_FILE || name.endsWith(".tmp")) continue;
     const s = await stat(join(dir, name)).catch(() => null);
     if (!s?.isFile()) continue;
     const base = name.endsWith(".json") ? name.slice(0, -5) : name;

@@ -55,6 +55,8 @@ export interface ViewWorkerOptions {
    * on cards it can't finish. Infinity where nothing is counted.
    */
   rpcRoom: () => number;
+  /** Told each time the worker's loop turns, whether or not there was anything to read: that it is alive. */
+  ticked: () => void;
   /** Batches in flight at once. */
   concurrency: number;
   /** Identities per batch: one Multicall3 call for the holders. */
@@ -273,7 +275,7 @@ export class ViewCache extends ViewReader {
     advisories?: AdvisoryStore,
   ) {
     super(store, advisories ?? new AdvisoryStore());
-    this.opts = { eventOnly: false, canReadRpc: () => true, rpcRoom: () => Infinity, concurrency: 2, batch: 100, gapMs: 250, staleMs: 24 * 60 * 60_000, missStaleMs: 6 * 60 * 60_000, txRefBatch: 20, retryMs: 2 * 60_000, tickMs: 1000, backfillPerHour: 0, log: () => {}, ...opts };
+    this.opts = { eventOnly: false, canReadRpc: () => true, rpcRoom: () => Infinity, ticked: () => {}, concurrency: 2, batch: 100, gapMs: 250, staleMs: 24 * 60 * 60_000, missStaleMs: 6 * 60 * 60_000, txRefBatch: 20, retryMs: 2 * 60_000, tickMs: 1000, backfillPerHour: 0, log: () => {}, ...opts };
     this.dirty = this.advisories.dirty;
     if (this.opts.eventOnly) this.initialKeys = new Map([...this.store.identities.values()].map((id) => [id.ubid, cardKey(id)]));
     for (const id of this.store.identities.values()) if (this.advisories.cardMeta(id.ubid)?.pending) this.pendingCards.add(id.ubid);
@@ -870,7 +872,9 @@ export class ViewCache extends ViewReader {
   }
 
   private pump() {
-    if (!this.timer || !this.opts.canReadRpc()) return;
+    if (!this.timer) return;
+    this.opts.ticked();
+    if (!this.opts.canReadRpc()) return;
     if (!this.requestedCardBusy) for (const ubid of this.requestedCards) {
       this.requestedCards.delete(ubid);
       const id = this.store.identities.get(ubid);

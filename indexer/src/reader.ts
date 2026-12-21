@@ -70,7 +70,7 @@ export function reportStatus(path: string, status: ChainStatus, problems: string
   renameSync(`${file}.tmp`, file); // whole or not at all: a reader never sees half of it
 }
 
-function readStatus(path: string): { status: ChainStatus; problems: string[]; at: number } | null {
+export function readStatus(path: string): { status: ChainStatus; problems: string[]; at: number } | null {
   try {
     return JSON.parse(readFileSync(statusFile(path), "utf8")) as { status: ChainStatus; problems: string[]; at: number };
   } catch {

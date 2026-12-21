@@ -1,12 +1,15 @@
 import { DatabaseSync } from "node:sqlite";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { EventLog } from "../src/eventlog.js";
 import { createServer as _unused } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import type { Address, PublicClient } from "viem";
 import { authorised, checkHealth, forgetHealth, healthResponse } from "../src/health.js";
 import { ProjectionStore } from "../src/projection.js";
-import type { ChainStatus } from "../src/runtime.js";
-import { ChainRuntime } from "../src/runtime.js";
+import { ChainRuntime, JOBS, type ChainStatus, type JobHealth, type JobName } from "../src/runtime.js";
 import { startServer, type ServedChain } from "../src/server.js";
 import { ViewCache } from "../src/views.js";
 
@@ -17,13 +20,19 @@ const NOW = Date.parse("2026-12-21T19:00:00Z");
 const opts = { service: "adapterscan", version: "abc1234", now: () => NOW, token: TOKEN };
 const bearer = `Bearer ${TOKEN}`;
 
+const job = (name: JobName, secondsAgo: number | null): [JobName, JobHealth] => [name, { lastOkAt: secondsAgo === null ? null : NOW - secondsAgo * 1000, ...JOBS[name] }];
+/** The work a chain on the box does, all of it on time. */
+const onTime = (): Partial<Record<JobName, JobHealth>> => Object.fromEntries([job("indexer", 30), job("tables", 1), job("status", 2), job("watcher", 120), job("worker", 1), job("tokens", 20), job("requests", 1), job("table_check", 40)]);
+
 /** A chain as the server sees one, with the status we say it has. */
 function chain(slug: string, status: Partial<ChainStatus> = {}, extra: Partial<ServedChain> = {}): ServedChain {
   const store = new ProjectionStore(1n, ADAPTER);
   const views = new ViewCache(store, {} as PublicClient);
-  const s: ChainStatus = { state: "live", syncedTo: "100", head: "100", lastSyncAt: NOW - 30_000, error: null, watcher: { lastOkAt: NOW - 120_000, failures: 0, error: null }, ...status };
+  const s: ChainStatus = { state: "live", syncedTo: "100", head: "100", lastSyncAt: NOW - 30_000, error: null, jobs: onTime(), ...status };
   return { slug, label: slug, chainId: 1n, adapter: ADAPTER, store, views, timeOf: () => null, status: () => s, problems: () => [], db: new DatabaseSync(":memory:"), ...extra };
 }
+/** The same, with one job's last success moved. */
+const with_ = (name: JobName, secondsAgo: number | null, status: Partial<ChainStatus> = {}) => chain("mainnet", { ...status, jobs: { ...onTime(), ...Object.fromEntries([job(name, secondsAgo)]) } });
 
 describe("the health endpoint", () => {
   beforeEach(() => forgetHealth());
@@ -44,7 +53,9 @@ describe("the health endpoint", () => {
     expect(code).toBe(200);
     const b = JSON.parse(body);
     expect(b).toMatchObject({ status: "pass", service: "adapterscan", version: "abc1234", time: "2026-12-21T19:00:00.000Z" });
-    expect(Object.keys(b.checks).sort()).toEqual(["api", "database_base", "database_mainnet", "indexer_base", "indexer_mainnet", "memory", "watcher_base", "watcher_mainnet"]);
+    expect(b.failing).toBe("none");
+    const jobs = ["indexer", "requests", "status", "table_check", "tables", "tokens", "watcher", "worker"];
+    expect(Object.keys(b.checks).sort()).toEqual(["api", "database_base", "database_mainnet", "memory", ...jobs.flatMap((j) => [`${j}_base`, `${j}_mainnet`])].sort());
     for (const [name, check] of Object.entries(b.checks) as [string, { status: string }][]) expect(check.status, name).toBe("pass");
     expect(b.checks.indexer_mainnet).toEqual({ status: "pass", lastSuccess: "2026-12-21T18:59:30.000Z", ageSeconds: 30, maxAgeSeconds: 300 });
     expect(typeof b.checks.database_mainnet.ms).toBe("number");
@@ -60,6 +71,7 @@ describe("the health endpoint", () => {
     expect(code).toBe(503);
     const b = JSON.parse(body);
     expect(b.status).toBe("fail");
+    expect(b.failing).toBe("database_base");
     expect(b.checks.database_base).toMatchObject({ status: "fail", detail: "the check threw" });
     expect(b.checks.database_mainnet.status).toBe("pass");
     expect(b.checks.indexer_base.status).toBe("pass");
@@ -67,35 +79,39 @@ describe("the health endpoint", () => {
     expect(body).not.toMatch(/Error|\.ts|at /);
   });
 
-  it("judges the indexer by when it last succeeded: late is a warning, too late or never is a failure", async () => {
-    const at = (secondsAgo: number | null) => chain("mainnet", { lastSyncAt: secondsAgo === null ? null : NOW - secondsAgo * 1000 });
+  it("judges background work by when it last succeeded: late is a warning, too late or never is a failure", async () => {
     const indexer = async (c: ServedChain) => (await checkHealth([c], opts)).checks.indexer_mainnet;
-    expect((await indexer(at(150))).status).toBe("pass");
-    expect(await indexer(at(200))).toEqual({ status: "warn", lastSuccess: "2026-12-21T18:56:40.000Z", ageSeconds: 200, maxAgeSeconds: 300, detail: "the poll for new events is later than usual" });
-    expect(await indexer(at(2400))).toEqual({ status: "fail", lastSuccess: "2026-12-21T18:20:00.000Z", ageSeconds: 2400, maxAgeSeconds: 300, detail: "the poll for new events has not succeeded for 40 minutes" });
-    expect(await indexer(at(null))).toMatchObject({ status: "fail", lastSuccess: null, ageSeconds: null, detail: "the poll for new events has never succeeded" });
-    // A stale indexer is the whole answer's failure, and a 503.
+    expect((await indexer(with_("indexer", 150))).status).toBe("pass");
+    expect(await indexer(with_("indexer", 200))).toEqual({ status: "warn", lastSuccess: "2026-12-21T18:56:40.000Z", ageSeconds: 200, maxAgeSeconds: 300, detail: "the poll for new events is later than usual" });
+    expect(await indexer(with_("indexer", 2400))).toEqual({ status: "fail", lastSuccess: "2026-12-21T18:20:00.000Z", ageSeconds: 2400, maxAgeSeconds: 300, detail: "the poll for new events has not succeeded for 40 minutes" });
+    expect(await indexer(with_("indexer", null))).toMatchObject({ status: "fail", lastSuccess: null, ageSeconds: null, detail: "the poll for new events has never succeeded" });
+    // A stale indexer is the whole answer's failure, a 503, and named.
     forgetHealth();
-    expect((await healthResponse([at(2400)], bearer, opts)).code).toBe(503);
-    // Just started and still on its first sync: a warning, and 200 - a deploy is not an alert.
-    const starting = chain("mainnet", { lastSyncAt: null, state: "syncing" });
-    expect(await indexer(starting)).toMatchObject({ status: "warn", detail: "starting: the first sync has not finished" });
+    const stale = await healthResponse([with_("indexer", 2400)], bearer, opts);
+    expect(stale.code).toBe(503);
+    expect(JSON.parse(stale.body)).toMatchObject({ status: "fail", failing: "indexer_mainnet" });
+    // Two things failing are both named, in order, comma separated.
     forgetHealth();
-    expect((await healthResponse([starting], bearer, opts)).code).toBe(200);
+    const two = await healthResponse([chain("mainnet", { jobs: { ...onTime(), ...Object.fromEntries([job("indexer", 2400), job("tables", 900)]) } })], bearer, opts);
+    expect(JSON.parse(two.body).failing).toBe("indexer_mainnet, tables_mainnet");
     // Paused because the request allowance ran out: said in those words.
-    expect((await indexer(chain("mainnet", { lastSyncAt: NOW - 2400_000, state: "paused" }))).detail).toBe("indexing is paused: the RPC request allowance is spent");
-    // A chain that could not start at all.
+    expect((await indexer(with_("indexer", 2400, { state: "paused" }))).detail).toBe("indexing is paused: the RPC request allowance is spent");
+    // A chain that could not start at all, and one the indexing process has never reported for.
     expect((await checkHealth([chain("mainnet")], { ...opts, failed: [{ slug: "base", error: "database is locked at /srv/secret/path" }] })).checks.indexer_base).toEqual({ status: "fail", detail: "the chain could not start" });
+    expect((await checkHealth([chain("mainnet", { jobs: undefined })], opts)).checks.indexer_mainnet).toMatchObject({ status: "fail", detail: "the indexing process has not reported" });
   });
 
-  it("only warns about what the site can run without: a watcher that has stopped", async () => {
-    const stale = chain("mainnet", { watcher: { lastOkAt: NOW - 3 * 3600_000, failures: 30, error: "boom at /some/path" } });
-    const b = await checkHealth([stale], opts);
-    expect(b.checks.watcher_mainnet).toMatchObject({ status: "warn", ageSeconds: 10800, maxAgeSeconds: 900 });
-    expect(b.status).toBe("warn");
-    expect(JSON.stringify(b)).not.toContain("boom");
+  it("only warns about what the site can run without: a watcher, a token lister, a worker that has stopped", async () => {
+    for (const name of ["watcher", "tokens", "worker", "requests", "table_check"] as const) {
+      const b = await checkHealth([with_(name, 3 * 3600)], opts);
+      expect(b.checks[`${name}_mainnet`], name).toMatchObject({ status: "warn", ageSeconds: 10800 });
+      expect(b.status, name).toBe("warn");
+      expect(b.failing, name).toBe("none");
+    }
     forgetHealth();
-    expect((await healthResponse([stale], bearer, opts)).code).toBe(200);
+    expect((await healthResponse([with_("watcher", 3 * 3600)], bearer, opts)).code).toBe(200);
+    // And fails for what it can't: the rows the API reads no longer being written, the indexer no longer saying how it is.
+    for (const name of ["tables", "status"] as const) expect((await checkHealth([with_(name, 3600)], opts)).failing, name).toBe(`${name}_mainnet`);
   });
 
   it("keeps its answer for fifteen seconds, so polling it is not work", async () => {
@@ -143,5 +159,46 @@ describe("the health endpoint, over HTTP", () => {
     expect((await fetch(`${at}/api/ready`)).status).toBe(200);
     delete process.env.HEALTH_TOKEN;
     expect((await fetch(`${at}/api/health`, { headers: { authorization: bearer } })).status).toBe(503);
+  });
+});
+
+describe("no background work goes unwatched", () => {
+  it("makes a check of every job a chain can run", async () => {
+    const every = Object.fromEntries((Object.keys(JOBS) as JobName[]).map((name) => job(name, 1)));
+    const b = await checkHealth([chain("mainnet", { jobs: every })], opts);
+    for (const name of Object.keys(JOBS)) expect(b.checks[`${name}_mainnet`], name).toBeDefined();
+  });
+
+  it("a running chain puts each of its jobs on record, and each has its check", async () => {
+    const log = new EventLog(":memory:", { chainId: 1n, adapter: ADAPTER, fromBlock: 1n });
+    const store = new ProjectionStore(1n, ADAPTER);
+    const ingester = { next: 1n, replay: () => 0, sync: async () => 0 };
+    const runtime = new ChainRuntime({ slug: "mainnet", label: "Ethereum", store, client: {} as PublicClient, adapter: ADAPTER, ingester: ingester as never, log, enrichmentMode: "events", timestampBackfill: true });
+    const jobs = Object.keys(runtime.status().jobs ?? {}).sort();
+    // In memory there is no status file or request queue; on the box there are those two as well.
+    expect(jobs).toEqual(["indexer", "table_check", "tables", "timestamps", "tokens", "watcher", "worker"]);
+    const b = await checkHealth([runtime], opts);
+    for (const name of jobs) expect(b.checks[`${name}_mainnet`], name).toBeDefined();
+    // None has run: each is "never", a failure for what the site needs and a warning for the rest.
+    expect(b.checks.indexer_mainnet.status).toBe("fail");
+    expect(b.checks.watcher_mainnet.status).toBe("warn");
+    log.close();
+  });
+
+  it("every timer in the indexer is one the health endpoint knows about", () => {
+    // A timer is background work. Each file that sets one is listed here with the check that
+    // watches it; a new setInterval anywhere else fails this until it has a check and a line here.
+    const watched: Record<string, { timers: number; check: string }> = {
+      "runtime.ts": { timers: 1, check: "every job in JOBS, through `every`" },
+      "views.ts": { timers: 1, check: "worker_<chain>" },
+      "gateway.ts": { timers: 1, check: "cache_prune" },
+    };
+    const dir = fileURLToPath(new URL("../src/", import.meta.url));
+    for (const file of readdirSync(dir).filter((f) => f.endsWith(".ts"))) {
+      const timers = (readFileSync(join(dir, file), "utf8").match(/\bsetInterval\(/g) ?? []).length;
+      expect(timers, `${file} sets ${timers} timer(s): background work needs a health check (health.ts) and a line in this test`).toBe(watched[file]?.timers ?? 0);
+    }
+    // And the runtime's one timer is the helper that insists on a name from JOBS.
+    expect(readFileSync(join(dir, "runtime.ts"), "utf8")).toMatch(/private every\(name: JobName/);
   });
 });

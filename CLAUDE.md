@@ -101,6 +101,18 @@ from block 26285388) - all three at adapterscan.com. Server config is versioned 
 endpoint by default (`SEPOLIA_RPC_URL` in `/etc/adapter.env` overrides; beware: load-balanced
 free RPCs have been observed returning incomplete logs — serve.ts verifies backfills).
 
+## Health checks
+
+When a change adds, removes or alters a database, external service, public API route, MCP tool,
+background job or scheduled task, update the checks in the health endpoint in the same change,
+and update the "Health checks" section of the README (`deploy/README.md`).
+
+How that works here: a chain's background work is named in `JOBS` (`indexer/src/runtime.ts`)
+and every timer is set through `ChainRuntime.every`, which takes a name from it; the health
+endpoint (`indexer/src/health.ts`) makes a check of each job. A new loop gets a line in `JOBS`
+(how late is late, whether the site is broken without it) and a call to `ok(name)` where it
+succeeds. A timer set anywhere else fails `test/health.test.ts` until it has a check.
+
 ## Open decisions
 
 The product is Adapterscan at adapterscan.com; the repo name is still the old placeholder. The trust-flag

@@ -162,15 +162,29 @@ if `HEALTH_TOKEN` isn't set at all. It answers 200 when the overall `status` is 
 `warn` and 503 when it is `fail`, with one entry in `checks` for each thing the site needs. The
 answer is kept 15 seconds, reads only what is already known, and makes no RPC request.
 
+The monitor reads `status` and `failing` (the keys of the checks that fail, comma separated, or
+`none`); it doesn't know the list, so a check can be added here without telling it.
+
 | Check | What it is | When it isn't `pass` |
 | --- | --- | --- |
 | `database_<chain>` | The chain's SQLite file answers a query | `fail`: the file can't be read. Nothing about that chain can be shown |
-| `indexer_<chain>` | The poll for new events, by when it last succeeded (every minute) | `warn` past 150 s, or while a restart's first sync runs. `fail` past 300 s, or never: new registrations and reviews on that chain aren't appearing. The detail says if it is the RPC allowance |
+| `indexer_<chain>` | The poll for new events (every minute) | `warn` past 150 s, `fail` past 300 s or never: new registrations and reviews on that chain aren't appearing. The detail says if it is the RPC allowance |
+| `tables_<chain>` | New events being written as rows the API reads (every second) | `warn` past 60 s, `fail` past 300 s: the site is showing an older registry than the indexer has |
+| `status_<chain>` | The indexing process saying how it is (every 5 seconds) | `warn` past 30 s, `fail` past 90 s: the process has stopped or hung. Every other job of that chain goes stale with it |
 | `watcher_<chain>` | The scan of bound contracts that keeps holders current (every 5 minutes) | `warn` past 450 s, and never worse: the site runs, with holders that may be out of date |
+| `worker_<chain>` | The loop that reads holders and cards | `warn` past 60 s, never worse: new profiles have no name or picture yet |
+| `tokens_<chain>` | The listing of collections' tokens (every 30 seconds) | `warn` past 150 s, never worse. Also late while the enrichment allowance is busy with cards |
+| `requests_<chain>` | Taking what the API asked to have read | `warn` past 60 s, never worse: an out-of-date card stays so when its profile is viewed |
+| `table_check_<chain>` | The check of rows against the registry (every minute) | `warn` past 180 s, never worse: the backstop isn't running |
+| `timestamps_<chain>` | The backfill of block times, when it is switched on | `warn` past 450 s, never worse |
 | `tables` | The list tables the API reads | `fail`: they aren't built (a moment during a deploy, or the indexer hasn't started) |
 | `api` | The identities list, asked in process as a page asks it | `fail`: the API isn't answering lists |
 | `disk` | Space where the data lives | `warn` at 80%, `fail` at 90%: a full disk stops every write |
 | `memory` | This process's heap against its limit | `warn` at 85%: it will be restarted soon, which takes seconds |
+| `cache_prune` | The six-hourly prune of the ipfs/ar cache | `warn` past 7 hours, never worse: the cache is growing unchecked |
+
+A job's last success is carried over a restart, so a deploy is not an alert. The jobs are the
+ones named in `JOBS` (`indexer/src/runtime.ts`); a new one gets its check by being named there.
 
 There is no separate RPC check: asking would spend the allowance, and a poll that succeeded is
 the evidence that the RPC answers. Each instance answers for its own chains: adapterscan.com for

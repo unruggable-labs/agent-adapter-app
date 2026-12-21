@@ -3,6 +3,8 @@ import { statfsSync } from "node:fs";
 import { getHeapStatistics } from "node:v8";
 import type { ServedChain } from "./server.js";
 import { handleApi } from "./service.js";
+import { JOBS } from "./runtime.js";
+import { prunedAt } from "./gateway.js";
 
 /**
  * `/api/health`, for a monitor outside the box: is this actually working, not just reachable?
@@ -34,6 +36,8 @@ export interface Check {
 
 export interface HealthBody {
   status: Status;
+  /** The keys of every check that fails, comma separated, or "none": what the monitor alerts on and quotes. */
+  failing: string;
   service: string;
   version: string;
   time: string;
@@ -49,10 +53,9 @@ export interface HealthOptions {
   now?: () => number;
 }
 
-/** A poll runs every minute. One missed is nothing (a rate limit, a slow node); five is the chain no longer followed. */
-const POLL = { passSeconds: 150, maxAgeSeconds: 300 };
-/** The watcher's round is every five minutes. */
-const WATCH = { passSeconds: 450, maxAgeSeconds: 900 };
+const POLL = JOBS.indexer;
+/** The gateway cache is pruned every six hours, by the indexing process, which leaves a file to say so (gateway.ts). */
+const PRUNE = { passSeconds: 7 * 3600, maxAgeSeconds: 13 * 3600 };
 const CHECK_TIMEOUT_MS = 3_000;
 const TOTAL_TIMEOUT_MS = 5_000;
 const CACHE_MS = 15_000;
@@ -116,22 +119,22 @@ export async function checkHealth(chains: ServedChain[], opts: HealthOptions): P
       return { status: "pass" };
     }, true);
 
-    // The indexer follows the chain: judged by its last poll that succeeded.
-    add(`indexer_${c.slug}`, () => {
-      const s = c.status();
-      // Just started, first sync under way: not yet a success to point at, and not a failure.
-      if (s.lastSyncAt === null && s.state === "syncing" && c.problems().length === 0) return { status: "warn", lastSuccess: null, ageSeconds: null, maxAgeSeconds: POLL.maxAgeSeconds, detail: "starting: the first sync has not finished" };
-      const check = background(s.lastSyncAt, now, POLL, "the poll for new events");
-      // Why, where it is known and short: the allowance, not an error's text.
-      return check.status !== "pass" && s.state === "paused" ? { ...check, detail: "indexing is paused: the RPC request allowance is spent" } : check;
-    });
-
-    // The watcher keeps holders current. The site runs without it, with older holders: a warning at worst.
-    const watcher = c.status().watcher;
-    if (watcher) add(`watcher_${c.slug}`, () => {
-      const check = background(watcher.lastOkAt, now, WATCH, "the scan of bound contracts");
-      return check.status === "fail" ? { ...check, status: "warn" } : check;
-    });
+    // The work this chain does in the background (runtime.ts JOBS), each judged by when it last
+    // succeeded. Every job a chain runs is here, because this reads the same list the timers are
+    // set from. What the site runs without is a warning at worst.
+    const s = c.status();
+    const jobs = Object.entries(s.jobs ?? {});
+    // No record at all (as opposed to a chain that does no background work): the indexing process has never reported for it.
+    if (s.jobs === undefined) add(`indexer_${c.slug}`, () => ({ status: "fail", lastSuccess: null, ageSeconds: null, maxAgeSeconds: POLL.maxAgeSeconds, detail: "the indexing process has not reported" }));
+    for (const [name, job] of jobs) {
+      if (!job) continue;
+      add(`${name}_${c.slug}`, () => {
+        let check = background(job.lastOkAt, now, job, job.what);
+        if (check.status === "fail" && !job.critical) check = { ...check, status: "warn" };
+        // Why, where it is known and short: the allowance, not an error's text.
+        return name === "indexer" && check.status !== "pass" && s.state === "paused" ? { ...check, detail: "indexing is paused: the RPC request allowance is spent" } : check;
+      });
+    }
   }
 
   // The tables lists are asked of. Without them a page can't be answered from the file.
@@ -151,6 +154,12 @@ export async function checkHealth(chains: ServedChain[], opts: HealthOptions): P
     return used >= 90 ? { status: "fail", detail: `the disk is ${used}% full` } : used >= 80 ? { status: "warn", detail: `the disk is ${used}% full` } : { status: "pass" };
   });
 
+  // The ipfs/ar cache is kept inside its size limit by a prune every six hours. The site runs without it, until the disk fills.
+  if (opts.dataDir) add("cache_prune", () => {
+    const check = background(prunedAt(), now, PRUNE, "the prune of the gateway cache");
+    return check.status === "fail" ? { ...check, status: "warn" } : check;
+  });
+
   // Near its heap limit this process will be restarted, which takes seconds: worth knowing, not an outage.
   add("memory", () => {
     const heap = getHeapStatistics();
@@ -166,7 +175,8 @@ export async function checkHealth(chains: ServedChain[], opts: HealthOptions): P
     checks[name] = result === "late" ? { status: "fail", detail: "timed out" } : result;
   }));
   clearTimeout(overall);
-  return { status: worst(Object.values(checks).map((c) => c.status)), service: opts.service, version: opts.version, time: new Date(now).toISOString(), checks };
+  const failing = Object.entries(checks).filter(([, c]) => c.status === "fail").map(([name]) => name).sort();
+  return { status: worst(Object.values(checks).map((c) => c.status)), failing: failing.length ? failing.join(", ") : "none", service: opts.service, version: opts.version, time: new Date(now).toISOString(), checks };
 }
 
 /** The last answer for each set of chains, kept 15 seconds: a monitor polling can't load the system. */
