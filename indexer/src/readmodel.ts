@@ -1,6 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { Address, Hex } from "viem";
 import type { AdvisoryStore, HolderFact } from "./advisories.js";
+import { encode } from "./codec.js";
 import type { AttestationRecord, IdentityState, OrderKey, ProjectionStore } from "./projection.js";
 
 /**
@@ -26,7 +27,7 @@ import type { AttestationRecord, IdentityState, OrderKey, ProjectionStore } from
  */
 
 /** Bumped when a column or its meaning changes: the table is dropped and built again. */
-const SCHEMA = "3";
+const SCHEMA = "4";
 
 export type Registration = "registered" | "counterfactual" | "unclaimed";
 export const registrationOf = (i: IdentityState): Registration => (i.agentIds.length > 0 ? "registered" : i.claimed ? "counterfactual" : "unclaimed");
@@ -79,9 +80,11 @@ interface Row {
   text: string;
   /** Its ERC-8004 agent ids, each between spaces, so one is found whole: " 12 904 ". */
   agent_ids: string;
+  /** The identity as the fold holds it (codec.ts): what a process without the fold reads it from. */
+  state: string;
 }
 
-const COLUMNS = ["ubid", "created_block", "created_index", "created_time", "standard", "registration", "claimed", "bound", "token_id", "holder", "wallet", "stars", "text", "agent_ids"] as const;
+const COLUMNS = ["ubid", "created_block", "created_index", "created_time", "standard", "registration", "claimed", "bound", "token_id", "holder", "wallet", "stars", "text", "agent_ids", "state"] as const;
 const tokenKey = (id: bigint) => id.toString(16).padStart(64, "0");
 
 /** What lists filter and order by. Every one ends newest first, the order within any filter. */
@@ -147,9 +150,11 @@ interface StatementRow {
   ubid: string;
   /** The standard of the identity it is about; null while no identity has that UBID. */
   standard: number | null;
+  /** The statement as the fold holds it (codec.ts). */
+  record: string;
 }
 
-const STATEMENT_COLUMNS = ["attestation_id", "block", "log_index", "time", "type", "attester", "ubid", "standard"] as const;
+const STATEMENT_COLUMNS = ["attestation_id", "block", "log_index", "time", "type", "attester", "ubid", "standard", "record"] as const;
 
 export class ReadModel {
   /** Rows whose block time isn't known. While there are any, lists across chains can't be ordered from the table. */
@@ -175,18 +180,21 @@ export class ReadModel {
         return undefined;
       }
     })();
-    if (version !== undefined && version !== SCHEMA) db.exec("DROP TABLE IF EXISTS rm_identities; DROP TABLE IF EXISTS rm_attestations; DROP TABLE IF EXISTS rm_meta;");
+    if (version !== undefined && version !== SCHEMA) db.exec("DROP TABLE IF EXISTS rm_identities; DROP TABLE IF EXISTS rm_attestations; DROP TABLE IF EXISTS rm_history; DROP TABLE IF EXISTS rm_wallets; DROP TABLE IF EXISTS rm_agents; DROP TABLE IF EXISTS rm_meta;");
     db.exec(`
       CREATE TABLE IF NOT EXISTS rm_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS rm_identities (
         ubid TEXT PRIMARY KEY, created_block INTEGER NOT NULL, created_index INTEGER NOT NULL, created_time INTEGER,
         standard INTEGER NOT NULL, registration TEXT NOT NULL, claimed INTEGER NOT NULL, bound TEXT NOT NULL, token_id TEXT NOT NULL,
-        holder TEXT, wallet TEXT, stars INTEGER NOT NULL, text TEXT NOT NULL, agent_ids TEXT NOT NULL
+        holder TEXT, wallet TEXT, stars INTEGER NOT NULL, text TEXT NOT NULL, agent_ids TEXT NOT NULL, state TEXT NOT NULL
       ) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS rm_attestations (
         attestation_id TEXT PRIMARY KEY, block INTEGER NOT NULL, log_index INTEGER NOT NULL, time INTEGER,
-        type INTEGER NOT NULL, attester TEXT NOT NULL, ubid TEXT NOT NULL, standard INTEGER
+        type INTEGER NOT NULL, attester TEXT NOT NULL, ubid TEXT NOT NULL, standard INTEGER, record TEXT NOT NULL
       ) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS rm_history (ubid TEXT NOT NULL, seq INTEGER NOT NULL, entry TEXT NOT NULL, PRIMARY KEY (ubid, seq)) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS rm_wallets (address TEXT PRIMARY KEY, designation TEXT NOT NULL) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS rm_agents (agent_id TEXT PRIMARY KEY, state TEXT NOT NULL) WITHOUT ROWID;
     `);
     db.prepare("INSERT OR REPLACE INTO rm_meta (key, value) VALUES ('schema', ?)").run(SCHEMA);
     this.index();
@@ -216,7 +224,9 @@ export class ReadModel {
       try {
         // Rows first and the indexes after: filling a table through its indexes is several times the work.
         for (const [name] of [...INDEXES, ...STATEMENT_INDEXES]) this.db.exec(`DROP INDEX IF EXISTS ${name}`);
-        this.db.exec("DELETE FROM rm_identities; DELETE FROM rm_attestations;");
+        this.db.exec("DELETE FROM rm_identities; DELETE FROM rm_attestations; DELETE FROM rm_history; DELETE FROM rm_wallets; DELETE FROM rm_agents;");
+        this.putRest(this.store.history.keys(), this.store.walletUbid.keys(), this.store.agents.keys(), true);
+        this.store.drainTouchedWallets();
         this.version++;
         this.putStatements([...this.store.attestations.values()]);
         // Every identity's stars in one pass over the statements, not one reputation each.
@@ -244,7 +254,8 @@ export class ReadModel {
     // The store was emptied and folded again (a reorg): the table is the old store's.
     if (this.generation !== this.store.generation) return this.ready(true);
     const touched = this.store.drainTouched();
-    if (touched.size === 0) return;
+    const wallets = this.store.drainTouchedWallets();
+    if (touched.size === 0 && wallets.size === 0) return;
     const ids: IdentityState[] = [];
     const gone: Hex[] = [];
     for (const ubid of touched) {
@@ -261,6 +272,8 @@ export class ReadModel {
       // The statements about each touched UBID: a new one, one revoked and made again, or - when
       // the identity itself has just come to be - every one made about it before it did.
       for (const ubid of touched) this.putStatements(this.store.attestationsAbout(ubid));
+      // And the rest of what the fold holds about them: their trail, their agents, who points at whom.
+      this.putRest(touched, wallets, ids.flatMap((id) => id.agentIds));
       this.stamp(this.logStamp());
       this.db.exec("COMMIT");
     } catch (e) {
@@ -500,6 +513,7 @@ export class ReadModel {
       attester: a.attester,
       ubid: a.ubid,
       standard: this.store.identities.get(a.ubid)?.standard ?? null,
+      record: encode(a),
     };
   }
 
@@ -527,6 +541,7 @@ export class ReadModel {
       wallet: id.agentWallet,
       text: this.textOf(id),
       agent_ids: id.agentIds.length ? ` ${id.agentIds.join(" ")} ` : "",
+      state: encode(id),
       stars: stars ? stars.get(id.ubid) ?? 0 : this.store.reputation(id.ubid).stars,
     };
   }
@@ -542,7 +557,37 @@ export class ReadModel {
   }
 
   private stamp(value: string): void {
-    this.db.prepare("INSERT OR REPLACE INTO rm_meta (key, value) VALUES ('log', ?)").run(value);
+    const put = this.db.prepare("INSERT OR REPLACE INTO rm_meta (key, value) VALUES (?, ?)");
+    put.run("log", value);
+    // The figures an overview gives that are nobody's row.
+    put.run("counts", JSON.stringify({ agents: this.store.agents.size, dropped: this.store.dropped.length, inertRevocations: this.store.inertRevocations.length }));
+  }
+
+  /**
+   * What isn't a list's row but a process without the fold still reads: each UBID's history (only
+   * ever added to, so only what is past the rows already there is written), each address's wallet
+   * designation, each agent.
+   */
+  private putRest(ubids: Iterable<Hex>, wallets: Iterable<Address>, agents: Iterable<bigint>, empty = false): void {
+    const have = this.db.prepare("SELECT COUNT(*) AS n FROM rm_history WHERE ubid = ?");
+    const entry = this.db.prepare("INSERT OR REPLACE INTO rm_history (ubid, seq, entry) VALUES (?, ?, ?)");
+    for (const ubid of ubids) {
+      const trail = this.store.history.get(ubid) ?? [];
+      // `empty`: the tables were just emptied, so there is nothing to count.
+      for (let seq = empty ? 0 : (have.get(ubid) as { n: number }).n; seq < trail.length; seq++) entry.run(ubid, seq, encode(trail[seq]));
+    }
+    const point = this.db.prepare("INSERT OR REPLACE INTO rm_wallets (address, designation) VALUES (?, ?)");
+    const unpoint = this.db.prepare("DELETE FROM rm_wallets WHERE address = ?");
+    for (const address of wallets) {
+      const d = this.store.walletUbid.get(address);
+      if (d) point.run(address, encode(d));
+      else unpoint.run(address);
+    }
+    const agent = this.db.prepare("INSERT OR REPLACE INTO rm_agents (agent_id, state) VALUES (?, ?)");
+    for (const id of agents) {
+      const a = this.store.agents.get(id);
+      if (a) agent.run(id.toString(), encode(a));
+    }
   }
 
   private countUndated(): void {

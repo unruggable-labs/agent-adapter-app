@@ -1,0 +1,63 @@
+import type { DatabaseSync } from "node:sqlite";
+import type { Address, Hex } from "viem";
+import { decode } from "./codec.js";
+import { StoreView, type AgentState, type AttestationRecord, type HistoryEntry, type IdentityState, type WalletDesignation } from "./projection.js";
+
+/**
+ * The registry, read from the rows the fold writes (readmodel.ts) instead of from the fold's
+ * memory. What it answers is what ProjectionStore answers - the same identity, the same
+ * statements, and so (the rules being StoreView's, written once) the same reputation and the same
+ * "who operates this address". A process that only answers requests holds one of these per chain
+ * and nothing else of the registry: it starts as fast as a file opens, and holds what a request
+ * touches, not everything.
+ *
+ * Every read is a lookup by key in the chain's SQLite file. Nothing here writes.
+ */
+export class SqlStore extends StoreView {
+  constructor(
+    private readonly db: DatabaseSync,
+    readonly chainId: bigint,
+    readonly adapter: Address,
+    readonly upgradeBlock: bigint | null = null,
+  ) {
+    super();
+  }
+
+  identity(ubid: Hex): IdentityState | undefined {
+    const row = this.db.prepare("SELECT state FROM rm_identities WHERE ubid = ?").get(ubid) as { state: string } | undefined;
+    return row ? decode<IdentityState>(row.state) : undefined;
+  }
+
+  attestationsAbout(ubid: Hex): readonly AttestationRecord[] {
+    return (this.db.prepare("SELECT record FROM rm_attestations WHERE ubid = ? ORDER BY block, log_index").all(ubid) as { record: string }[]).map((r) => decode<AttestationRecord>(r.record));
+  }
+
+  designation(address: Address): WalletDesignation | null {
+    const row = this.db.prepare("SELECT designation FROM rm_wallets WHERE address = ?").get(address) as { designation: string } | undefined;
+    return row ? decode<WalletDesignation>(row.designation) : null;
+  }
+
+  /** One statement by its id. */
+  attestation(id: Hex): AttestationRecord | undefined {
+    const row = this.db.prepare("SELECT record FROM rm_attestations WHERE attestation_id = ?").get(id) as { record: string } | undefined;
+    return row ? decode<AttestationRecord>(row.record) : undefined;
+  }
+
+  /** Every event that touched a UBID, in log order; empty for one nothing has touched. */
+  historyOf(ubid: Hex): HistoryEntry[] {
+    return (this.db.prepare("SELECT entry FROM rm_history WHERE ubid = ? ORDER BY seq").all(ubid) as { entry: string }[]).map((r) => decode<HistoryEntry>(r.entry));
+  }
+
+  agent(agentId: bigint): AgentState | undefined {
+    const row = this.db.prepare("SELECT state FROM rm_agents WHERE agent_id = ?").get(agentId.toString()) as { state: string } | undefined;
+    return row ? decode<AgentState>(row.state) : undefined;
+  }
+
+  /** How many of each there are: the figures an overview gives. */
+  counts(): { identities: number; attestations: number; agents: number; dropped: number; inertRevocations: number } {
+    const n = (table: string) => (this.db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n;
+    const kept = this.db.prepare("SELECT value FROM rm_meta WHERE key = 'counts'").get() as { value: string } | undefined;
+    const other = kept ? (JSON.parse(kept.value) as { agents: number; dropped: number; inertRevocations: number }) : { agents: 0, dropped: 0, inertRevocations: 0 };
+    return { identities: n("rm_identities"), attestations: n("rm_attestations"), ...other };
+  }
+}

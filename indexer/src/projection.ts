@@ -125,11 +125,150 @@ function later(a: OrderKey, b: OrderKey): boolean {
 }
 
 /**
+ * What can be read about the registry, whatever holds it. The fold holds it in memory
+ * (ProjectionStore, below); a process that only answers requests reads the same state from the
+ * rows the fold writes (sqlstore.ts). The rules that turn statements into a reputation and an
+ * address into "who operates this" are here, written once, over four things either can give:
+ * an identity by its UBID, the statements about a UBID, the wallet designation of an address,
+ * and which chain and adapter this is.
+ */
+export abstract class StoreView {
+  abstract readonly chainId: bigint;
+  abstract readonly adapter: Address;
+  abstract readonly upgradeBlock: bigint | null;
+  /** The identity with this UBID, if there is one. */
+  abstract identity(ubid: Hex): IdentityState | undefined;
+  /** Every statement made about one UBID, in log order - whether or not an identity has that UBID. */
+  abstract attestationsAbout(ubid: Hex): readonly AttestationRecord[];
+  /** The latest wallet-UBID designation an address made; null when it made none or cleared it. */
+  abstract designation(address: Address): WalletDesignation | null;
+
+  /** Did the older implementation emit this? See upgradeBlock. */
+  isLegacy(order: OrderKey): boolean {
+    return this.upgradeBlock !== null && order.blockNumber < this.upgradeBlock;
+  }
+
+  /** State-class projection: latest live statement per (attester, ubid, type). Spec §6. */
+  liveStateValue(ubid: Hex, attester: Address, type: AttestationType): AttestationRecord | null {
+    let best: AttestationRecord | null = null;
+    for (const a of this.attestationsAbout(ubid)) {
+      if (a.revoked || a.ubid !== ubid || a.attester !== attester || a.attestationType !== type) continue;
+      if (!best || later(a.order, best.order)) best = a;
+    }
+    return best;
+  }
+
+  protected attestersOf(ubid: Hex, type: AttestationType): Set<Address> {
+    const out = new Set<Address>();
+    for (const a of this.attestationsAbout(ubid)) {
+      if (a.attestationType === type) out.add(a.attester);
+    }
+    return out;
+  }
+
+  /** Payload validity is a read-time rule (§3): malformed payloads are invalid, not reverted. */
+  static payloadByte(data: Hex): number | null {
+    if (data.length !== 4) return null; // exactly one byte: 0x + 2 chars
+    return parseInt(data.slice(2), 16);
+  }
+
+  reputation(ubid: Hex) {
+    // STAR aggregates by counting attesters whose live value is 1. The attesters are returned
+    // alongside the count, because the count alone cannot answer "have I starred this?" - which
+    // a toggle in a UI has to know.
+    const starredBy: Address[] = [];
+    for (const attester of this.attestersOf(ubid, AttestationType.STAR)) {
+      const live = this.liveStateValue(ubid, attester, AttestationType.STAR);
+      if (live && StoreView.payloadByte(live.data) === 1) starredBy.push(attester);
+    }
+    const stars = starredBy.length;
+    // RATING aggregates by averaging each attester's live value; 0-100, invalid at read otherwise.
+    // RATING is the agent-level opinion: one live statement per attester, latest wins. Its
+    // payload is the 0-100 score, optionally followed by review text (UTF-8). A rating's text is
+    // the attester's review; re-rating supersedes both - earlier versions stay in the history.
+    const ratings: { attester: Address; value: number }[] = [];
+    const ratingReviews: ReviewView[] = [];
+    for (const attester of this.attestersOf(ubid, AttestationType.RATING)) {
+      const live = this.liveStateValue(ubid, attester, AttestationType.RATING);
+      if (!live) continue;
+      // The score is the first byte; anything after it is the review text.
+      const value = live.data.length >= 4 ? parseInt(live.data.slice(2, 4), 16) : null;
+      if (value === null || Number.isNaN(value) || value > 100) continue;
+      ratings.push({ attester, value });
+      const text = ratingText(live.data);
+      if (text) ratingReviews.push({ attester, text, score: value, order: live.order, attestationId: live.attestationId, reference: live.variant, source: "rating" });
+    }
+    const ratingAverage = ratings.length
+      ? ratings.reduce((sum, r) => sum + r.value, 0) / ratings.length
+      : null;
+
+    // Stream classes accumulate all live statements, each individually valid or not at read.
+    // REVIEW is a comment: text with no score, written by the explorer's "Comment without a score".
+    const about = this.attestationsAbout(ubid);
+    const legacyReviews: ReviewView[] = about
+      .filter((a) => !a.revoked && a.ubid === ubid && a.attestationType === AttestationType.REVIEW && a.data !== "0x")
+      .map((a) => ({ attester: a.attester, text: hexToUtf8(a.data), score: null, order: a.order, attestationId: a.attestationId, reference: a.variant, source: "review" as const }));
+    const reviews = [...ratingReviews, ...legacyReviews].sort((a, b) =>
+      a.order.blockNumber === b.order.blockNumber ? a.order.logIndex - b.order.logIndex : a.order.blockNumber < b.order.blockNumber ? -1 : 1,
+    );
+
+    const interactions = about
+      .filter((a) => !a.revoked && a.ubid === ubid && a.attestationType === AttestationType.INTERACTION)
+      .map((a) => decodeInteraction(a))
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+
+    // CONFIRM_ACCOUNT counts only while the identity's current forward `account` metadata
+    // names the attester — the live, indexer-mediated mutual check.
+    const identity = this.identity(ubid);
+    const confirmedAccounts: { attester: Address; verified: boolean }[] = [];
+    for (const attester of this.attestersOf(ubid, AttestationType.CONFIRM_ACCOUNT)) {
+      const live = this.liveStateValue(ubid, attester, AttestationType.CONFIRM_ACCOUNT);
+      if (!live) continue;
+      confirmedAccounts.push({ attester, verified: identityNamesAccount(identity, attester) });
+    }
+
+    return { stars, starredBy, ratingAverage, ratings, reviews, interactions, confirmedAccounts };
+  }
+
+  /**
+   * Wallet reverse-resolution: "who operates this address?"
+   *
+   * Two ways an address resolves, and they are not the same relationship:
+   *
+   *  - `self`: the address IS an agent. An ACCOUNT record's controller is the address itself, and its
+   *    UBID is derivable from the address alone - no designation is needed or possible, so this
+   *    needs no mutual-pointing check. Nothing can fake it: only the address can bind it.
+   *  - `designation`: the address is the OPERATING WALLET of an agent controlled elsewhere (a token, a
+   *    contract). That is a claim by the wallet, so it carries the mutual-pointing check.
+   *
+   * Both can hold at once. Returning null means neither does.
+   */
+  resolveWallet(account: Address) {
+    const addr = account.toLowerCase() as Address;
+
+    const selfUbid = computeUbid(this.chainId, this.adapter, Standard.ACCOUNT, addr, 0n)
+      .toLowerCase() as Hex;
+    const self = this.identity(selfUbid) ?? null;
+
+    const designation = this.designation(addr);
+    const identity = designation ? this.identity(designation.ubid) ?? null : null;
+
+    if (!self && !designation) return null;
+    return {
+      self,
+      designation,
+      identity,
+      verified: identity !== null && designation !== null && identity.agentWallet === designation.account,
+    };
+  }
+}
+
+/**
  * The event-sourced database. Feed it decoded logs in (blockNumber, logIndex) order via apply();
  * read the projected state through the query methods. Reorg handling is replay: throw the store
  * away and re-apply the canonical log.
  */
-export class ProjectionStore {
+export class ProjectionStore extends StoreView {
   readonly chainId: bigint;
   readonly adapter: Address;
   /**
@@ -160,14 +299,10 @@ export class ProjectionStore {
   private lastApplied: OrderKey | null = null;
 
   constructor(chainId: bigint, adapter: Address, upgradeBlock: bigint | null = null) {
+    super();
     this.chainId = chainId;
     this.adapter = adapter.toLowerCase() as Address;
     this.upgradeBlock = upgradeBlock;
-  }
-
-  /** Did the older implementation emit this? See upgradeBlock. */
-  isLegacy(order: OrderKey): boolean {
-    return this.upgradeBlock !== null && order.blockNumber < this.upgradeBlock;
   }
 
   /** Back to empty, in place - the first step of a reorg rewind, before the log is folded again.
@@ -183,12 +318,28 @@ export class ProjectionStore {
     this.history.clear();
     this.lastApplied = null;
     this.touched.clear();
+    this.touchedWallets.clear();
     this.generation++;
   }
 
-  /** Every statement made about one UBID, in log order - whether or not an identity has that UBID. */
+  private touchedWallets = new Set<Address>();
+  /** The addresses whose wallet designation changed since this was last asked. */
+  drainTouchedWallets(): Set<Address> {
+    const out = this.touchedWallets;
+    this.touchedWallets = new Set();
+    return out;
+  }
+
+  identity(ubid: Hex): IdentityState | undefined {
+    return this.identities.get(ubid);
+  }
+
   attestationsAbout(ubid: Hex): readonly AttestationRecord[] {
     return this.attestationsByUbid.get(ubid) ?? [];
+  }
+
+  designation(address: Address): WalletDesignation | null {
+    return this.walletUbid.get(address) ?? null;
   }
 
   /** How many times the store has been emptied (reset): a table built from it before then is not this store's. */
@@ -243,6 +394,7 @@ export class ProjectionStore {
         const previous = this.walletUbid.get(account);
         if (previous) this.record(previous.ubid, ev, order, account, `Wallet ${account} stopped pointing at this identity.`);
         this.walletUbid.set(account, null);
+        this.touchedWallets.add(account);
         break;
       }
       case "Attested":
@@ -415,6 +567,7 @@ export class ProjectionStore {
     }
     const setBy = (ev.args.setBy as string).toLowerCase() as Address;
     this.walletUbid.set(account, { account, ubid: claimedUbid, setBy, order });
+    this.touchedWallets.add(account);
     this.record(claimedUbid, ev, order, setBy, `Wallet ${account} pointed at this identity${setBy !== account ? ` (set by ${setBy})` : ""}. Verified only while the record names it back.`);
   }
 
@@ -494,16 +647,6 @@ export class ProjectionStore {
 
   // ---------------------------------------------------------------- read-side projections
 
-  /** State-class projection: latest live statement per (attester, ubid, type). Spec §6. */
-  liveStateValue(ubid: Hex, attester: Address, type: AttestationType): AttestationRecord | null {
-    let best: AttestationRecord | null = null;
-    for (const a of this.attestationsByUbid.get(ubid) ?? []) {
-      if (a.revoked || a.ubid !== ubid || a.attester !== attester || a.attestationType !== type) continue;
-      if (!best || later(a.order, best.order)) best = a;
-    }
-    return best;
-  }
-
   /**
    * Every record's star count, in one pass over the statements: the same rule as `reputation`
    * (each attester's latest live STAR, counted where it is 1), for sorting a whole list by stars
@@ -518,113 +661,10 @@ export class ProjectionStore {
       if (!best || later(a.order, best.order)) latest.set(key, a);
     }
     const out = new Map<Hex, number>();
-    for (const a of latest.values()) if (ProjectionStore.payloadByte(a.data) === 1) out.set(a.ubid, (out.get(a.ubid) ?? 0) + 1);
+    for (const a of latest.values()) if (StoreView.payloadByte(a.data) === 1) out.set(a.ubid, (out.get(a.ubid) ?? 0) + 1);
     return out;
   }
 
-  private attestersOf(ubid: Hex, type: AttestationType): Set<Address> {
-    const out = new Set<Address>();
-    for (const a of this.attestationsByUbid.get(ubid) ?? []) {
-      if (a.attestationType === type) out.add(a.attester);
-    }
-    return out;
-  }
-
-  /** Payload validity is a read-time rule (§3): malformed payloads are invalid, not reverted. */
-  static payloadByte(data: Hex): number | null {
-    if (data.length !== 4) return null; // exactly one byte: 0x + 2 chars
-    return parseInt(data.slice(2), 16);
-  }
-
-  reputation(ubid: Hex) {
-    // STAR aggregates by counting attesters whose live value is 1. The attesters are returned
-    // alongside the count, because the count alone cannot answer "have I starred this?" - which
-    // a toggle in a UI has to know.
-    const starredBy: Address[] = [];
-    for (const attester of this.attestersOf(ubid, AttestationType.STAR)) {
-      const live = this.liveStateValue(ubid, attester, AttestationType.STAR);
-      if (live && ProjectionStore.payloadByte(live.data) === 1) starredBy.push(attester);
-    }
-    const stars = starredBy.length;
-    // RATING aggregates by averaging each attester's live value; 0-100, invalid at read otherwise.
-    // RATING is the agent-level opinion: one live statement per attester, latest wins. Its
-    // payload is the 0-100 score, optionally followed by review text (UTF-8). A rating's text is
-    // the attester's review; re-rating supersedes both - earlier versions stay in the history.
-    const ratings: { attester: Address; value: number }[] = [];
-    const ratingReviews: ReviewView[] = [];
-    for (const attester of this.attestersOf(ubid, AttestationType.RATING)) {
-      const live = this.liveStateValue(ubid, attester, AttestationType.RATING);
-      if (!live) continue;
-      // The score is the first byte; anything after it is the review text.
-      const value = live.data.length >= 4 ? parseInt(live.data.slice(2, 4), 16) : null;
-      if (value === null || Number.isNaN(value) || value > 100) continue;
-      ratings.push({ attester, value });
-      const text = ratingText(live.data);
-      if (text) ratingReviews.push({ attester, text, score: value, order: live.order, attestationId: live.attestationId, reference: live.variant, source: "rating" });
-    }
-    const ratingAverage = ratings.length
-      ? ratings.reduce((sum, r) => sum + r.value, 0) / ratings.length
-      : null;
-
-    // Stream classes accumulate all live statements, each individually valid or not at read.
-    // REVIEW is a comment: text with no score, written by the explorer's "Comment without a score".
-    const about = this.attestationsByUbid.get(ubid) ?? [];
-    const legacyReviews: ReviewView[] = about
-      .filter((a) => !a.revoked && a.ubid === ubid && a.attestationType === AttestationType.REVIEW && a.data !== "0x")
-      .map((a) => ({ attester: a.attester, text: hexToUtf8(a.data), score: null, order: a.order, attestationId: a.attestationId, reference: a.variant, source: "review" as const }));
-    const reviews = [...ratingReviews, ...legacyReviews].sort((a, b) =>
-      a.order.blockNumber === b.order.blockNumber ? a.order.logIndex - b.order.logIndex : a.order.blockNumber < b.order.blockNumber ? -1 : 1,
-    );
-
-    const interactions = about
-      .filter((a) => !a.revoked && a.ubid === ubid && a.attestationType === AttestationType.INTERACTION)
-      .map((a) => decodeInteraction(a))
-      .filter((x): x is NonNullable<typeof x> => x !== null);
-
-    // CONFIRM_ACCOUNT counts only while the identity's current forward `account` metadata
-    // names the attester — the live, indexer-mediated mutual check.
-    const identity = this.identities.get(ubid);
-    const confirmedAccounts: { attester: Address; verified: boolean }[] = [];
-    for (const attester of this.attestersOf(ubid, AttestationType.CONFIRM_ACCOUNT)) {
-      const live = this.liveStateValue(ubid, attester, AttestationType.CONFIRM_ACCOUNT);
-      if (!live) continue;
-      confirmedAccounts.push({ attester, verified: identityNamesAccount(identity, attester) });
-    }
-
-    return { stars, starredBy, ratingAverage, ratings, reviews, interactions, confirmedAccounts };
-  }
-
-  /**
-   * Wallet reverse-resolution: "who operates this address?"
-   *
-   * Two ways an address resolves, and they are not the same relationship:
-   *
-   *  - `self`: the address IS an agent. An ACCOUNT record's controller is the address itself, and its
-   *    UBID is derivable from the address alone - no designation is needed or possible, so this
-   *    needs no mutual-pointing check. Nothing can fake it: only the address can bind it.
-   *  - `designation`: the address is the OPERATING WALLET of an agent controlled elsewhere (a token, a
-   *    contract). That is a claim by the wallet, so it carries the mutual-pointing check.
-   *
-   * Both can hold at once. Returning null means neither does.
-   */
-  resolveWallet(account: Address) {
-    const addr = account.toLowerCase() as Address;
-
-    const selfUbid = computeUbid(this.chainId, this.adapter, Standard.ACCOUNT, addr, 0n)
-      .toLowerCase() as Hex;
-    const self = this.identities.get(selfUbid) ?? null;
-
-    const designation = this.walletUbid.get(addr) ?? null;
-    const identity = designation ? this.identities.get(designation.ubid) ?? null : null;
-
-    if (!self && !designation) return null;
-    return {
-      self,
-      designation,
-      identity,
-      verified: identity !== null && designation !== null && identity.agentWallet === designation.account,
-    };
-  }
 }
 
 /** A review as the API shows it: from a rating's text, or a REVIEW statement (a comment, no score). */

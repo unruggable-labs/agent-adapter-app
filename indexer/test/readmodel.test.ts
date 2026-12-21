@@ -4,6 +4,7 @@ import type { Address, Hex, PublicClient } from "viem";
 import { ProjectionStore, type LogEvent } from "../src/projection.js";
 import { addressView, collectionView, listAttestations, listCollections, listIdentities, type ChainScope } from "../src/queries.js";
 import { followHolders, ReadModel } from "../src/readmodel.js";
+import { SqlStore } from "../src/sqlstore.js";
 import { AttestationType, computeAttestationId, computeUbid, Standard } from "../src/ubid.js";
 import { ViewCache } from "../src/views.js";
 
@@ -32,6 +33,7 @@ function chain(slug: string, chainId: bigint, seed: number) {
   const ubidOf = (standard: Standard, bound: Address, tokenId: bigint) => computeUbid(chainId, ADAPTER, standard, bound, tokenId);
   const register = (standard: Standard, bound: Address, tokenId: bigint) =>
     apply("CounterfactualAgentRegistered", { ubid: ubidOf(standard, bound, tokenId), boundAddress: bound, tokenId, standard, emitter: address(0xee), agentURI: null, metadata: [] });
+  const point = (account: Address, bound: Address, tokenId: bigint) => apply("WalletUBIDSet", { account, standard: Standard.ERC721, boundAddress: bound, tokenId, ubid: ubidOf(Standard.ERC721, bound, tokenId), setBy: account });
   const mint = (bound: Address, tokenId: bigint, agentId: bigint) => apply("AgentBound", { agentId, standard: Standard.ERC721, boundAddress: bound, tokenId, registeredBy: address(0xee) });
   const star = (attester: Address, ubid: Hex, data: Hex = "0x01") =>
     apply("Attested", { attester, attestationType: AttestationType.STAR, ubid, attestationId: computeAttestationId(chainId, ADAPTER, attester, ubid, AttestationType.STAR, BigInt(block), ZERO32, data), variant: ZERO32, data });
@@ -69,7 +71,7 @@ function chain(slug: string, chainId: bigint, seed: number) {
 
   const scope: ChainScope = { slug, label: slug, store, views, timeOf, readModel: model };
   const plain: ChainScope = { slug, label: slug, store, views, timeOf };
-  return { store, db, views, model, scope, plain, register, mint, star, ubidOf, tokens, stamp };
+  return { store, db, views, model, scope, plain, register, mint, star, point, ubidOf, tokens, stamp, chainId };
 }
 
 const QUERIES = [
@@ -159,6 +161,35 @@ describe("the statements table", () => {
         expect(shape(t), who).toEqual(shape(s));
       }
     }
+  });
+});
+
+describe("the registry read from its rows", () => {
+  it("is the registry the fold holds: every identity, statement, trail, agent and reputation, and who operates an address", () => {
+    const a = chain("alpha", 1n, 1);
+    // An account record that points at a token's identity, so there is a wallet to resolve.
+    a.point(address(0xc1), a.tokens[2].boundAddress, a.tokens[2].tokenId);
+    a.register(Standard.ERC721, PUNKS, 555n); // and something after the table was first built
+    a.star(address(0xf1), a.ubidOf(Standard.ERC721, PUNKS, 555n));
+    a.model.flush();
+    const sql = new SqlStore(a.db, a.chainId, ADAPTER);
+
+    expect(a.store.identities.size).toBeGreaterThan(20);
+    for (const [ubid, id] of a.store.identities) {
+      expect(sql.identity(ubid), ubid).toEqual(id);
+      expect(sql.reputation(ubid), ubid).toEqual(a.store.reputation(ubid));
+      expect(sql.attestationsAbout(ubid), ubid).toEqual(a.store.attestationsAbout(ubid));
+    }
+    for (const [id, statement] of a.store.attestations) expect(sql.attestation(id), id).toEqual(statement);
+    for (const [ubid, trail] of a.store.history) expect(sql.historyOf(ubid), ubid).toEqual(trail);
+    for (const [id, agent] of a.store.agents) expect(sql.agent(id)).toEqual(agent);
+    expect(a.store.agents.size).toBe(2);
+    for (const who of [address(0xc1), address(0xc2), WHALE, PUNKS, address(0x99)]) expect(sql.resolveWallet(who), who).toEqual(a.store.resolveWallet(who));
+    expect(sql.resolveWallet(address(0xc1))?.designation?.ubid).toBe(a.tokens[2].ubid);
+    expect(sql.identity(a.ubidOf(Standard.ERC721, PUNKS, 123_456n))).toBeUndefined();
+    expect(sql.historyOf(a.ubidOf(Standard.ERC721, PUNKS, 123_456n))).toEqual([]);
+    expect(sql.counts()).toEqual({ identities: a.store.identities.size, attestations: a.store.attestations.size, agents: 2, dropped: a.store.dropped.length, inertRevocations: 0 });
+    expect(sql.isLegacy({ blockNumber: 5n, logIndex: 0 })).toBe(false);
   });
 });
 
