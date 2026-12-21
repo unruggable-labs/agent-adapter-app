@@ -181,4 +181,39 @@ describe.each([["held in memory", false], ["kept in a file", true]])("token inve
     expect(again.listing(PUNKS)).toEqual({ state: "toobig", tokens: 0 });
     expect((db.prepare("SELECT COUNT(*) AS n FROM collection_tokens").get() as { n: number }).n).toBe(0);
   });
+  it("doesn't take the tokens that happened to move for the list of a contract whose ids don't count up", async () => {
+    // Ids that are hashes: nothing at 0, 1, 2…, and no supply to go by. Transfers name a few while the listing runs.
+    const { inv } = setup({ owners: owners([[987_654_321n, ALICE], [123_456_789n, BOB]]), supply: null });
+    await inv.work(1); // what kind of contract it is: now listing, by trying ids
+    expect(inv.listing(PUNKS)?.state).toBe("listing");
+    inv.transfer(PUNKS, 987_654_321n, BOB);
+    inv.transfer(PUNKS, 123_456_789n, ALICE);
+    for (let i = 0; i < 20 && inv.listing(PUNKS)?.state === "listing"; i++) await inv.work(10);
+    expect(inv.listing(PUNKS)).toEqual({ state: "unlisted", tokens: 0 });
+    // And once unlisted, a transfer adds nothing.
+    inv.transfer(PUNKS, 555n, BOB);
+    expect(inv.listing(PUNKS)).toEqual({ state: "unlisted", tokens: 0 });
+  });
+});
+
+describe("the token limit", () => {
+  it("looks again at once at a collection found too big under a lower limit", async () => {
+    const store = new ProjectionStore(CHAIN, ADAPTER);
+    store.apply(registered(1, PUNKS, 2n));
+    const big = owners(Array.from({ length: 9 }, (_, i) => [BigInt(i), ALICE] as [bigint, Address]));
+    const { client } = fakeChain({ [PUNKS]: { owners: big } });
+    const db = new DatabaseSync(":memory:");
+    const small = new TokenInventory(store, client, db, { batch: 4, maxTokens: 5 });
+    const now = Date.now();
+    await small.work(10, now);
+    expect(small.listing(PUNKS)).toEqual({ state: "toobig", tokens: 0 });
+    // The same limit a moment later: not looked at again for a week.
+    const same = new TokenInventory(store, client, db, { batch: 4, maxTokens: 5 });
+    await same.work(10, now + 1);
+    expect(same.listing(PUNKS)?.state).toBe("toobig");
+    // A higher limit: looked at again now, and listed.
+    const raised = new TokenInventory(store, client, db, { batch: 4, maxTokens: 20 });
+    for (let i = 0; i < 20 && raised.listing(PUNKS)?.state !== "listed"; i++) await raised.work(10, now + 2);
+    expect(raised.listing(PUNKS)).toEqual({ state: "listed", tokens: 9 });
+  });
 });

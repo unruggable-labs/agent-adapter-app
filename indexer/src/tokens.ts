@@ -58,6 +58,8 @@ interface Listing {
   cursor: number;
   /** Batches in a row that found nothing (sequential). */
   empty: number;
+  /** Tokens this listing found by asking the contract, as opposed to hearing of them in a transfer. */
+  probed?: number;
   /** When a full listing last finished, or null if none has. */
   listedAt: number | null;
   /** When it was last found unlistable or too big. */
@@ -70,7 +72,7 @@ export interface TokenInventoryOptions {
   batch: number;
   /** Token URIs per Multicall3 call: an on-chain picture makes each one heavy. */
   metaBatch: number;
-  /** Collections with more tokens than this are not listed. */
+  /** Collections with more tokens than this are not listed: each token is a holder read, a hundred thousand of them is five hundred requests a listing. */
   maxTokens: number;
   /** A listed collection is read again after this. */
   resweepMs: number;
@@ -194,7 +196,7 @@ export class TokenInventory implements TokenRead {
     opts: Partial<TokenInventoryOptions> = {},
   ) {
     this.opts = {
-      canReadRpc: () => true, batch: 200, metaBatch: 24, maxTokens: 50_000, resweepMs: 7 * 24 * 60 * 60_000, recheckMs: 7 * 24 * 60 * 60_000,
+      canReadRpc: () => true, batch: 200, metaBatch: 24, maxTokens: 250_000, resweepMs: 7 * 24 * 60 * 60_000, recheckMs: 7 * 24 * 60 * 60_000,
       emptyBatches: 3, maxQueued: 500, metaConcurrency: 4, metaStaleMs: 7 * 24 * 60 * 60_000, log: () => {}, ...opts,
     };
     this.multicall = Boolean(client.chain?.contracts?.multicall3?.address);
@@ -220,6 +222,14 @@ export class TokenInventory implements TokenRead {
     // A list that grew past the limit (transfers used to add to it without one) is dropped before
     // anything is read: millions of rows in memory is a process that can't start.
     for (const r of db.prepare("SELECT address, COUNT(*) AS n FROM collection_tokens GROUP BY address HAVING n > ?").all(this.opts.maxTokens) as { address: Address; n: number }[]) this.tooBig(r.address, r.n, Date.now());
+    // The limit was 50,000 while the lists were held in memory. A collection found too big under
+    // a lower limit than this one is looked at again now, not in a week.
+    const before = Number((db.prepare("SELECT value FROM token_meta WHERE key = 'max_tokens'").get() as { value: string } | undefined)?.value ?? 50_000);
+    if (before < this.opts.maxTokens) {
+      db.prepare("UPDATE token_listings SET checked_at = 0 WHERE state = 'toobig'").run();
+      for (const l of this.listings.values()) if (l.state === "toobig") l.checkedAt = 0;
+    }
+    db.prepare("INSERT OR REPLACE INTO token_meta (key, value) VALUES ('max_tokens', ?)").run(String(this.opts.maxTokens));
     // The rows stay in the file; how many each collection has is all that is read.
     for (const r of db.prepare("SELECT address, COUNT(*) AS n FROM collection_tokens GROUP BY address").all() as { address: Address; n: number }[]) this.counts.set(r.address, r.n);
   }
@@ -381,6 +391,7 @@ export class TokenInventory implements TokenRead {
     });
     l.cursor += l.method === "enumerable" ? Math.max(ids.length, 1) : size;
     l.empty = found === 0 ? l.empty + 1 : 0;
+    l.probed = (l.probed ?? 0) + found;
 
     const ended = l.method === "enumerable"
       ? l.cursor >= l.supply! || ids.length === 0
@@ -397,7 +408,10 @@ export class TokenInventory implements TokenRead {
 
   private finish(address: Address, l: Listing, seen: Set<bigint>, now: number) {
     this.seen.delete(address);
-    if (seen.size === 0) {
+    // Trying ids in sequence found none, though transfers named some while it ran: the ids don't
+    // count up (hashes, packed data), and the tokens that happened to move are not the list. That
+    // is how the .eth registrar came to be "listed" with whatever names were transferred.
+    if (seen.size === 0 || (l.method === "sequential" && (l.probed ?? 0) === 0)) {
       // Nothing where the ids were tried: they don't count up from zero, so there is no list to make.
       this.opts.log(`Tokens: ${address} can't be listed (not enumerable, and no tokens at ids 0 to ${l.cursor - 1})`);
       this.setListing(address, { ...l, state: "unlisted", listedAt: null, checkedAt: now });
