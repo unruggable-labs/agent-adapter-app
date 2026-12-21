@@ -102,7 +102,68 @@ const FALLBACK_CONCURRENCY = 5;
 const firstLine = (e: unknown) => (e instanceof Error ? e.message.split("\n")[0] : String(e));
 const text = (v: unknown, max: number) => (typeof v === "string" && v.trim().length > 0 ? v.trim().slice(0, max) : null);
 
-export class TokenInventory {
+/**
+ * The token lists, to whoever only reads them: where a collection's list stands, its token ids,
+ * one token's holder and name, and a way to say "these are on a page, read their names" - which
+ * the worker acts on, never the request. TokenInventory answers from memory; SqlTokens from the
+ * same tables.
+ */
+export interface TokenRead {
+  listing(address: Address): { state: ListingState; tokens: number } | null;
+  ids(address: Address): bigint[];
+  token(address: Address, tokenId: bigint): TokenFact | null;
+  wantMetadata(address: Address, tokenIds: bigint[]): void;
+}
+
+/**
+ * The token lists read from the chain's file. A collection's tokens are read whole the first time
+ * one is asked about (a list page asks about every one: its holder to filter by, its name to
+ * search) and kept until the file changes.
+ */
+export class SqlTokens implements TokenRead {
+  private kept: { address: Address; at: number; tokens: Map<bigint, TokenFact>; ids: bigint[] }[] = [];
+
+  constructor(
+    private readonly db: DatabaseSync,
+    /** Where "read these tokens' names" goes: to the worker, in another process. */
+    private readonly want: (address: Address, tokenIds: bigint[]) => void = () => {},
+  ) {}
+
+  listing(address: Address): { state: ListingState; tokens: number } | null {
+    const l = this.db.prepare("SELECT state, listed_at FROM token_listings WHERE address = ?").get(address) as { state: ListingState; listed_at: number | null } | undefined;
+    if (!l) return null;
+    const tokens = (this.db.prepare("SELECT COUNT(*) AS n FROM collection_tokens WHERE address = ?").get(address) as { n: number }).n;
+    return { state: l.listed_at !== null && l.state === "listing" ? "listed" : l.state, tokens };
+  }
+
+  ids(address: Address): bigint[] {
+    return this.of(address).ids;
+  }
+
+  token(address: Address, tokenId: bigint): TokenFact | null {
+    return this.of(address).tokens.get(tokenId) ?? null;
+  }
+
+  wantMetadata(address: Address, tokenIds: bigint[]): void {
+    if (tokenIds.length) this.want(address, tokenIds);
+  }
+
+  private of(address: Address) {
+    const at = (this.db.prepare("PRAGMA data_version").get() as { data_version: number }).data_version;
+    let k = this.kept.find((x) => x.address === address);
+    if (k && k.at === at) return k;
+    const tokens = new Map<bigint, TokenFact>();
+    for (const r of this.db.prepare("SELECT token_id, holder, name, image, meta_at FROM collection_tokens WHERE address = ?").iterate(address) as Iterable<{ token_id: string; holder: Address; name: string | null; image: string | null; meta_at: number | null }>) {
+      tokens.set(BigInt(r.token_id), { holder: r.holder, name: r.name, image: r.image, metaAt: r.meta_at });
+    }
+    k = { address, at, tokens, ids: [...tokens.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)) };
+    // A few collections at most: a page of one, then another.
+    this.kept = [k, ...this.kept.filter((x) => x.address !== address)].slice(0, 4);
+    return k;
+  }
+}
+
+export class TokenInventory implements TokenRead {
   readonly opts: TokenInventoryOptions;
   private readonly listings = new Map<Address, Listing>();
   private readonly tokens = new Map<Address, Map<bigint, TokenFact>>();

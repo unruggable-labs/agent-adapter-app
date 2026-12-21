@@ -27,7 +27,7 @@ import type { AttestationRecord, IdentityState, OrderKey, ProjectionStore } from
  */
 
 /** Bumped when a column or its meaning changes: the table is dropped and built again. */
-const SCHEMA = "5";
+const SCHEMA = "6";
 
 export type Registration = "registered" | "counterfactual" | "unclaimed";
 export const registrationOf = (i: IdentityState): Registration => (i.agentIds.length > 0 ? "registered" : i.claimed ? "counterfactual" : "unclaimed");
@@ -143,6 +143,8 @@ export interface StatementFilter {
   from?: number | null;
   to?: number | null;
   byFirst?: boolean;
+  /** Only the ones that stand: not revoked. */
+  live?: boolean;
 }
 
 export interface StatementRef {
@@ -162,9 +164,10 @@ interface StatementRow {
   standard: number | null;
   /** The statement as the fold holds it (codec.ts). */
   record: string;
+  revoked: number;
 }
 
-const STATEMENT_COLUMNS = ["attestation_id", "block", "log_index", "time", "type", "attester", "ubid", "standard", "record"] as const;
+const STATEMENT_COLUMNS = ["attestation_id", "block", "log_index", "time", "type", "attester", "ubid", "standard", "record", "revoked"] as const;
 
 /**
  * The tables, asked. Everything a list needs from them is here and reads only: which identities
@@ -236,8 +239,10 @@ export class Tables {
     if (filter.not) add("ubid <> ?", filter.not);
     if (filter.tokenId !== undefined) add("token_id = ?", tokenKey(filter.tokenId));
     const when = filter.byClaim ? "claimed_time" : "created_time";
-    if (filter.from != null) add(`${when} >= ?`, filter.from);
-    if (filter.to != null) add(`${when} < ?`, filter.to);
+    // A bound that isn't a number (from=abc) is one nothing is within, as it always was.
+    if (Number.isNaN(filter.from) || Number.isNaN(filter.to)) add("0");
+    if (filter.from != null && !Number.isNaN(filter.from)) add(`${when} >= ?`, filter.from);
+    if (filter.to != null && !Number.isNaN(filter.to)) add(`${when} < ?`, filter.to);
     if (filter.agentPrefix) add("instr(agent_ids, ?) > 0", ` ${filter.agentPrefix}`);
     if (filter.q) {
       const q = filter.q;
@@ -347,9 +352,11 @@ export class Tables {
     if (filter.ubid) add("ubid = ?", filter.ubid);
     if (filter.resolution === "resolved") add("standard IS NOT NULL");
     if (filter.resolution === "unresolved") add("standard IS NULL");
+    if (filter.live) add("revoked = 0");
     const when = filter.byFirst ? "(SELECT MIN(x.time) FROM rm_attestations x WHERE x.ubid = rm_attestations.ubid)" : "time";
-    if (filter.from != null) add(`${when} >= ?`, filter.from);
-    if (filter.to != null) add(`${when} < ?`, filter.to);
+    if (Number.isNaN(filter.from) || Number.isNaN(filter.to)) add("0");
+    if (filter.from != null && !Number.isNaN(filter.from)) add(`${when} >= ?`, filter.from);
+    if (filter.to != null && !Number.isNaN(filter.to)) add(`${when} < ?`, filter.to);
     const cond = where.length ? `WHERE ${where.join(" AND ")}` : "";
     const total = where.length ? (this.db.prepare(`SELECT COUNT(*) AS n FROM rm_attestations ${cond}`).get(...args) as { n: number }).n : this.statementTotal();
     const rows = take > 0 ? this.db.prepare(`SELECT attestation_id, time FROM rm_attestations ${cond} ORDER BY block DESC, log_index DESC LIMIT ? OFFSET ?`).all(...args, take, skip) as { attestation_id: Hex; time: number }[] : [];
@@ -392,7 +399,7 @@ export class ReadModel extends Tables {
       ) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS rm_attestations (
         attestation_id TEXT PRIMARY KEY, block INTEGER NOT NULL, log_index INTEGER NOT NULL, time INTEGER,
-        type INTEGER NOT NULL, attester TEXT NOT NULL, ubid TEXT NOT NULL, standard INTEGER, record TEXT NOT NULL
+        type INTEGER NOT NULL, attester TEXT NOT NULL, ubid TEXT NOT NULL, standard INTEGER, record TEXT NOT NULL, revoked INTEGER NOT NULL
       ) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS rm_history (ubid TEXT NOT NULL, seq INTEGER NOT NULL, entry TEXT NOT NULL, PRIMARY KEY (ubid, seq)) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS rm_wallets (address TEXT PRIMARY KEY, designation TEXT NOT NULL) WITHOUT ROWID;
@@ -609,6 +616,7 @@ export class ReadModel extends Tables {
       ubid: a.ubid,
       standard: this.store.identities.get(a.ubid)?.standard ?? null,
       record: encode(a),
+      revoked: a.revoked ? 1 : 0,
     };
   }
 

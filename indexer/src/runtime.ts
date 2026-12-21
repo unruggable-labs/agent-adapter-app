@@ -176,6 +176,11 @@ export class ChainRuntime implements ChainInfo {
     else if (!o.ingester) this.state = "live"; // a store fed by someone else (tests): nothing to sync
   }
 
+  /** The chain's SQLite file, where it has one. */
+  get db() {
+    return this.log?.connection;
+  }
+
   get chainId(): bigint {
     return this.store.chainId;
   }

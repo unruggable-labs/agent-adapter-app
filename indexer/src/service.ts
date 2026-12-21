@@ -1,5 +1,5 @@
 import type { Address, Hex } from "viem";
-import type { EventLog } from "./eventlog.js";
+import type { DatabaseSync } from "node:sqlite";
 import { addressView, attestationView, collectionView, findIdentity, listAttestations, listCollections, listCollectionTokens, listIdentities, search, viewOf, type ChainScope } from "./queries.js";
 import type { ChainStatus } from "./runtime.js";
 import { BUCKETS, METRICS, overview as statsOverview, projects as statsProjects, projectsCsv, series as statsSeries, windowFrom, type Bucket, type Metric, type ProjectRow } from "./stats.js";
@@ -31,7 +31,8 @@ const HISTORY_MAX = 1000;
 export interface ApiChain extends ChainScope {
   chainId: bigint;
   adapter: Address;
-  log?: EventLog;
+  /** The chain's SQLite file, where it has one: the stats are queries over its event log. */
+  db?: DatabaseSync;
   status(): ChainStatus;
 }
 
@@ -169,8 +170,8 @@ export async function handleApi(all: ApiChain[], subpath: string): Promise<ApiRe
   if (head === "stats") {
     if (chains.length !== 1) return { status: 400, body: toJson({ error: "stats are per chain: name one with ?chain=", chains: chains.map((c) => c.slug) }) };
     const c = chains[0];
-    if (!c.log) return { status: 503, body: toJson({ error: "stats need the event log; this indexer runs without one" }) };
-    const db = c.log.connection;
+    if (!c.db) return { status: 503, body: toJson({ error: "stats need the event log; this indexer runs without one" }) };
+    const db = c.db;
     const window = windowFrom(params);
     if (arg === "overview") return { status: 200, body: toJson({ ...statsOverview(db, c.store, window), indexed: c.status(), generatedAt: Math.floor(Date.now() / 1000) }) };
     if (arg === "series") {

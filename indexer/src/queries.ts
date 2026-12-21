@@ -2,7 +2,7 @@ import type { Address, Hex } from "viem";
 import { ProjectionStore, type AttestationRecord, type IdentityState, type OrderKey, type StoreView } from "./projection.js";
 import { ACCOUNT_STANDARDS, ATTESTATION_TYPE_NAMES, AttestationType, Standard, STANDARD_NAMES } from "./ubid.js";
 import { shownPicture } from "./pictures.js";
-import type { ListingState, TokenInventory } from "./tokens.js";
+import type { ListingState, TokenRead } from "./tokens.js";
 import type { IdentityView, ViewReader } from "./views.js";
 import { registrationOf, type CollectionRef, type IdentityOrder, type IdentityRef, type Tables } from "./readmodel.js";
 
@@ -31,7 +31,7 @@ export interface ChainScope {
   store: StoreView;
   views: ViewReader;
   /** Every token of the collections records are bound to, where the chain keeps the lists (tokens.ts). */
-  tokens?: TokenInventory;
+  tokens?: TokenRead;
   /** The tables lists are asked of (readmodel.ts), where the chain keeps them. */
   readModel?: Tables;
   /** When the block an order key points into was made, unix seconds, or null if unknown. */
@@ -227,7 +227,7 @@ export function listIdentities(chains: ChainScope[], p: URLSearchParams): Page<C
   // Where a chain keeps no tables (the demo, a test's store) the list is worked out from the
   // store below, as it always was; both give the same list.
   const dated = from !== null || to !== null;
-  if ((!dated || (Number.isFinite(from ?? 0) && Number.isFinite(to ?? 0))) && chains.every((c) => c.readModel)) {
+  if (chains.every((c) => c.readModel)) {
     for (const c of chains) c.readModel!.flush();
     if (chains.every((c) => c.readModel!.usable)) {
       const order: IdentityOrder = sort === "stars" ? "stars" : sort === "tokenId" ? "tokenId" : "newest";
@@ -429,7 +429,7 @@ export function listAttestations(chains: ChainScope[], p: URLSearchParams) {
   // From the table where every chain keeps one, as the identities are (readmodel.ts). A date
   // range over statements about UBIDs nobody has registered goes by the first statement about each.
   const dated = from !== null || to !== null;
-  if ((!dated || (Number.isFinite(from ?? 0) && Number.isFinite(to ?? 0))) && (resolution === null || resolution === "resolved" || resolution === "unresolved") && chains.every((c) => c.readModel)) {
+  if ((resolution === null || resolution === "resolved" || resolution === "unresolved") && chains.every((c) => c.readModel)) {
     for (const c of chains) c.readModel!.flush();
     if (chains.every((c) => c.readModel!.usable)) {
       const numbers = (wanted: Set<string> | null, all: Record<number, string>) => (wanted ? Object.entries(all).filter(([, name]) => wanted.has(name)).map(([n]) => Number(n)) : undefined);
@@ -727,7 +727,7 @@ export function listCollectionTokens(c: ChainScope, raw: string, p: URLSearchPar
   const listing = inv?.listing(address) ?? null;
   if (!inv || !listing) return { items: [], total: 0, offset, limit, listing };
   const records = new Map<bigint, IdentityState>();
-  for (const id of folded(c).identities.values()) if (id.boundAddress === address && id.standard === Standard.ERC721) records.set(id.tokenId, id);
+  for (const id of c.store.identitiesBoundTo(address)) if (id.standard === Standard.ERC721) records.set(id.tokenId, id);
   const holder = p.get("holder")?.toLowerCase();
   const bound = p.get("bound");
   const q = p.get("q")?.trim().toLowerCase();
@@ -741,7 +741,7 @@ export function listCollectionTokens(c: ChainScope, raw: string, p: URLSearchPar
     return !!inv.token(address, t)!.name?.toLowerCase().includes(q) || (!!record && matchesText(c.views, record, q));
   });
   if (p.get("sort") === "stars") {
-    const stars = folded(c).starCounts();
+    const stars = c.store.starCounts(address);
     // A token with a record ranks above one without, even at no stars: -1 is "nothing to star".
     const of = (t: bigint) => { const r = records.get(t); return r ? stars.get(r.ubid) ?? 0 : -1; };
     ids = [...ids].sort((a, b) => of(b) - of(a)); // stable: equal counts stay in id order

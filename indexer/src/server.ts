@@ -11,7 +11,8 @@ import { fetchContent } from "./gateway.js";
 import { readPicture } from "./pictures.js";
 import { limitClassOf, limitHeaders, RateLimiter } from "./ratelimit.js";
 import { attestationView, collectionView, findIdentity, listCollections, type CollectionRow } from "./queries.js";
-import type { ChainRuntime } from "./runtime.js";
+import type { ApiChain } from "./service.js";
+import type { ProjectionStore } from "./projection.js";
 import { overview as statsOverview, series as statsSeries } from "./stats.js";
 import { handleApi, toJson } from "./service.js";
 
@@ -73,6 +74,13 @@ const SITEMAP_URLS = 40_000;
 const SITEMAP_TTL_MS = 60 * 60_000;
 const sitemaps = new Map<string, { at: number; urls: string[] }>();
 
+/** For an address's card: how many identities are bound to it, and how many statements of its stand. */
+function countsFor(c: ServedChain, a: Address): { bound: number; statements: number } {
+  if (c.readModel && (c.readModel.flush(), c.readModel.usable)) return { bound: c.readModel.count({ bound: a }), statements: c.readModel.statements({ attester: a, live: true }, 0).total };
+  const store = c.store as ProjectionStore; // no tables: the fold's own store, walked
+  return { bound: store.identitiesBoundTo(a).length, statements: [...store.attestations.values()].filter((s) => s.attester === a && !s.revoked).length };
+}
+
 /** Disk and heap past these are a problem to hear about while there is still room to act. */
 const DISK_FULL = 0.9;
 const HEAP_FULL = 0.85;
@@ -94,15 +102,26 @@ function processProblems(dataDir?: string): string[] {
   return out;
 }
 
-export function startServer(chains: ChainRuntime[], port: number, opts: ServerOptions = {}) {
+/**
+ * A chain as the server needs it: what the API reads (service.ts), the hostname of its own site
+ * if it has one, and what is wrong with it. In the indexing process that is a ChainRuntime, which
+ * also has work to start; a process that only answers requests makes these from the chain's file.
+ */
+export interface ServedChain extends ApiChain {
+  host?: string;
+  problems(): string[];
+  start?(): void;
+}
+
+export function startServer(chains: ServedChain[], port: number, opts: ServerOptions = {}) {
   const startedAt = Date.now();
-  for (const c of chains) c.start();
+  for (const c of chains) c.start?.();
   /** The chains a request sees: its host's chain if the host is one's own site, else all of them. */
   const scopeFor = (host: string) => {
     const own = chains.filter((c) => c.host && c.host === host.split(":")[0]);
     return own.length ? own : chains;
   };
-  const cardOf = (c: ChainRuntime) => ({ id: Number(c.chainId), label: c.label });
+  const cardOf = (c: ServedChain) => ({ id: Number(c.chainId), label: c.label });
   /** What a collection's social card shows: its own picture, or its newest token's where it has none. */
   const collectionCardOf = (r: CollectionRow) => ({
     name: r.name,
@@ -252,8 +271,7 @@ export function startServer(chains: ChainRuntime[], port: number, opts: ServerOp
         const per = scope.map((c) => ({
           c,
           w: c.store.resolveWallet(a),
-          bound: [...c.store.identities.values()].filter((i) => i.boundAddress === a).length,
-          statements: [...c.store.attestations.values()].filter((s) => s.attester === a && !s.revoked).length,
+          ...countsFor(c, a),
         }));
         const present = per.filter((p) => p.w || p.bound || p.statements);
         const w = present.find((p) => p.w?.self || p.w?.designation)?.w ?? null;
@@ -280,7 +298,7 @@ export function startServer(chains: ChainRuntime[], port: number, opts: ServerOp
         // a chain's own site shows that chain.
         const across = host.startsWith("stats.") || scope.length > 1;
         const pick = url.searchParams.get("chains")?.split(",");
-        const local = (id: number) => scope.find((c) => Number(c.chainId) === id && c.log);
+        const local = (id: number) => scope.find((c) => Number(c.chainId) === id && c.db);
         const wanted = across ? PUBLIC_SITES.filter((s) => (pick ? pick.includes(s.slug) : !s.testnet)) : PUBLIC_SITES.filter((s) => local(s.chain.id));
         const sites = wanted.length ? wanted : PUBLIC_SITES.filter((s) => local(s.chain.id));
         const key = `stats:${host}:${sites.map((s) => s.slug).join(",")}:${now}`;
@@ -288,9 +306,9 @@ export function startServer(chains: ChainRuntime[], port: number, opts: ServerOp
           const parts = await Promise.all(
             sites.map(async (s) => {
               const c = local(s.chain.id);
-              if (c?.log) {
-                const o = statsOverview(c.log.connection, c.store, window);
-                const w = statsSeries(c.log.connection, "identities", "week", window).series[0].points;
+              if (c?.db) {
+                const o = statsOverview(c.db, c.store, window);
+                const w = statsSeries(c.db, "identities", "week", window).series[0].points;
                 return { identities: o.figures.identities.value, projects: o.figures.projects.value, attestations: o.figures.attestations.value, weekly: w };
               }
               try {
@@ -320,8 +338,8 @@ export function startServer(chains: ChainRuntime[], port: number, opts: ServerOp
         return send(200, "image/png", png, pngHeaders);
       }
       if (url.pathname === "/og/default.png") {
-        const identities = scope.reduce((n, c) => n + c.store.identities.size, 0);
-        const attestations = scope.reduce((n, c) => n + c.store.attestations.size, 0);
+        const identities = scope.reduce((n, c) => n + c.store.counts().identities, 0);
+        const attestations = scope.reduce((n, c) => n + c.store.counts().attestations, 0);
         const png = await cached(`default:${previewVersion(host, scope.map(cardOf), identities, attestations)}`, () =>
           defaultCard(host, scope.length === 1 ? cardOf(scope[0]) : scope.map(cardOf), { identities, attestations }),
         );
@@ -344,7 +362,7 @@ export function startServer(chains: ChainRuntime[], port: number, opts: ServerOp
             "/attestations",
             "/collections",
             ...listCollections(scope, new URLSearchParams({ limit: "200" })).items.map((r) => `/collection/${r.chain}/${r.address}`),
-            ...scope.flatMap((c) => [...c.store.identities.keys()].map((u) => `/identity/${u}`)),
+            ...scope.flatMap((c) => (c.readModel?.usable ? c.readModel.ubids() : [...c.store.identityRefs()].map((i) => i.ubid)).map((u) => `/identity/${u}`)),
           ] };
           sitemaps.set(key, paths);
         }

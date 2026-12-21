@@ -5,6 +5,13 @@ import { ProjectionStore, type LogEvent } from "../src/projection.js";
 import { addressView, collectionView, listAttestations, listCollections, listIdentities, search, type ChainScope } from "../src/queries.js";
 import { followHolders, ReadModel } from "../src/readmodel.js";
 import { SqlStore } from "../src/sqlstore.js";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { openChain, reportStatus, Requests, takeRequests } from "../src/reader.js";
+import { handleApi, type ApiChain } from "../src/service.js";
+import { TokenInventory } from "../src/tokens.js";
+import type { ChainStatus } from "../src/runtime.js";
 import { AttestationType, computeAttestationId, computeUbid, Standard } from "../src/ubid.js";
 import { ViewCache, ViewReader } from "../src/views.js";
 import { AdvisoryStore, SqlAdvisories } from "../src/advisories.js";
@@ -21,9 +28,10 @@ const WHALE = address(0xb1);
  * minted, some starred, some held by one address. `plain` is the same chain without the table,
  * which is how every list was answered before it.
  */
-function chain(slug: string, chainId: bigint, seed: number) {
+function chain(slug: string, chainId: bigint, seed: number, file = ":memory:") {
   const store = new ProjectionStore(chainId, ADAPTER);
-  const db = new DatabaseSync(":memory:");
+  const db = new DatabaseSync(file);
+  if (file !== ":memory:") db.exec("PRAGMA journal_mode = WAL");
   let block = 10;
   const stamp = { events: 0 };
   const apply = (eventName: string, args: Record<string, unknown>) => {
@@ -195,6 +203,91 @@ describe("the registry read from its rows", () => {
     expect(sql.historyOf(a.ubidOf(Standard.ERC721, PUNKS, 123_456n))).toEqual([]);
     expect(sql.counts()).toEqual({ identities: a.store.identities.size, attestations: a.store.attestations.size, agents: 2, dropped: a.store.dropped.length, inertRevocations: 0 });
     expect(sql.isLegacy({ blockNumber: 5n, logIndex: 0 })).toBe(false);
+  });
+});
+
+describe("the API, from the file alone", () => {
+  /** A chain with a file, the indexing process's view of it, and a second connection that only reads. */
+  function served(slug: string, chainId: bigint, seed: number, dir: string) {
+    const a = chain(slug, chainId, seed, join(dir, `${slug}.sqlite`));
+    a.point(address(0xc1), a.tokens[2].boundAddress, a.tokens[2].tokenId);
+    a.views.advisories.write({ txRefs: new Map([[`0x${"ab".repeat(32)}` as Hex, { found: true, at: 5 }]]) });
+    // PUNKS has a token list: its bound tokens and a few nobody has bound.
+    new TokenInventory(a.store, {} as PublicClient, a.db);
+    a.db.prepare("INSERT INTO token_listings (address, state, method, supply, listed_at, checked_at) VALUES (?, 'listed', 'sequential', NULL, 1, 1)").run(PUNKS);
+    const put = a.db.prepare("INSERT INTO collection_tokens (address, token_id, holder, name, image, meta_at) VALUES (?, ?, ?, ?, ?, ?)");
+    a.tokens.filter((t) => t.boundAddress === PUNKS).forEach((t, i) => put.run(PUNKS, t.tokenId.toString(), i % 2 ? WHALE : address(0xb7), i % 3 ? `Punk ${t.tokenId}` : null, null, 1));
+    for (const free of [3n, 2n, 900_000n]) put.run(PUNKS, free.toString(), WHALE, free === 2n ? "Loose Punk" : null, null, null);
+    const tokens = new TokenInventory(a.store, {} as PublicClient, a.db);
+    a.model.flush();
+    const status: ChainStatus = { state: "live", syncedTo: "99", head: "99", lastSyncAt: 5, error: null };
+    reportStatus(a.db, status, []);
+    const memory: ApiChain = { ...a.scope, tokens, chainId, adapter: ADAPTER, status: () => status };
+    const file = openChain({ slug, label: slug, chainId, adapter: ADAPTER }, new DatabaseSync(join(dir, `${slug}.sqlite`)), { timeOf: a.scope.timeOf });
+    return { ...a, memory, file };
+  }
+
+  it("answers every request the indexing process answers, with the same body", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "adapter-reader-"));
+    try {
+      const a = served("alpha", 1n, 1, dir);
+      const b = served("beta", 2n, 2, dir);
+      const ubid = a.tokens[3].ubid;
+      const statement = [...a.store.attestations.keys()][4];
+      const paths = [
+        "overview",
+        ...QUERIES.map((q) => `identities?${q}`),
+        ...STATEMENT_QUERIES.map((q) => `attestations?${q}`),
+        `attestations?ubid=${ubid}`,
+        ...a.tokens.slice(0, 6).flatMap((t) => [`identity/${t.ubid}`, `identity/${t.ubid}?viewer=${WHALE}`, `identity/${t.ubid}?viewer=${address(0xd0)}`, `history/${t.ubid}`, `history/${t.ubid}?limit=1`]),
+        `identity/${a.ubidOf(Standard.ERC721, PUNKS, 123_456n)}`, `history/${a.ubidOf(Standard.ERC721, PUNKS, 123_456n)}`, "identity/nope",
+        ...["demo", "9001", "0x0000", PUNKS, WHALE, address(0xc1), ubid.slice(0, 12), "zzz", ""].map((q) => `search?q=${encodeURIComponent(q)}`),
+        ...[WHALE, PUNKS, KITTIES, address(0xc1), address(0xc2), address(0xd0), address(0x99)].flatMap((x) => [`address/${x}`, `wallet/${x}`]),
+        `txref/0x${"ab".repeat(32)}`, `txref/0x${"cd".repeat(32)}`,
+        `attestation/${statement}`, `attestation/0x${"00".repeat(32)}`,
+        "collections", "collections?sort=newest&limit=2", "collections?q=demo", `collection/${PUNKS}`, `collection/${address(0x99)}`,
+        ...["", "limit=3&offset=2", "bound=yes", "bound=no", `holder=${WHALE}`, "q=punk", "q=loose", "q=2", "q=9001", "sort=stars", "sort=name", "sort=name&bound=no"].map((q) => `collection/${PUNKS}/tokens?${q}`),
+        `collection/${KITTIES}/tokens`,
+        "nothing/here",
+      ];
+      for (const [memory, file] of [[[a.memory], [a.file]], [[b.memory], [b.file]], [[a.memory, b.memory], [a.file, b.file]]] as const) {
+        for (const path of paths) {
+          const fromFile = await handleApi([...file], path);
+          const fromMemory = await handleApi([...memory], path);
+          expect(fromFile.status, path).toBe(fromMemory.status);
+          expect(JSON.parse(fromFile.body), path).toEqual(JSON.parse(fromMemory.body));
+        }
+      }
+      // The answers are not all "nothing": a profile, a page of tokens, a wallet.
+      const tokens = JSON.parse((await handleApi([a.file], `collection/${PUNKS}/tokens`)).body);
+      expect(tokens.total).toBeGreaterThan(5);
+      expect(tokens.items.some((t: { identity: unknown }) => t.identity)).toBe(true);
+      expect(JSON.parse((await handleApi([a.file], `wallet/${address(0xc1)}`)).body)).not.toBeNull();
+      expect(JSON.parse((await handleApi([a.file], "overview")).body).identities).toBe(a.store.identities.size);
+
+      // What the reader would like read reaches the worker as rows: an out-of-date card, the names of unbound tokens.
+      const asked = { cards: [] as Hex[], tokens: [] as string[] };
+      takeRequests(new Requests(a.db), { card: (u) => asked.cards.push(u), tokens: (address, ids) => asked.tokens.push(...ids.map((i) => `${address}:${i}`)) });
+      expect(asked.cards.length).toBeGreaterThan(0);
+      expect(asked.tokens).toContain(`${PUNKS}:900000`);
+      takeRequests(new Requests(a.db), { card: (u) => asked.cards.push(`again:${u}` as Hex), tokens: () => {} });
+      expect(asked.cards.some((c) => c.startsWith("again"))).toBe(false); // taken once
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("says so when the indexing process has stopped reporting", () => {
+    const dir = mkdtempSync(join(tmpdir(), "adapter-reader-"));
+    try {
+      const a = served("alpha", 1n, 1, dir);
+      const later = openChain({ slug: "alpha", label: "alpha", chainId: 1n, adapter: ADAPTER }, new DatabaseSync(join(dir, "alpha.sqlite")), { now: () => Date.now() + 10 * 60_000 });
+      expect(a.file.problems()).toEqual([]);
+      expect(later.status().state).toBe("stalled");
+      expect(later.problems()[0]).toContain("hasn't reported for 600 seconds");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
