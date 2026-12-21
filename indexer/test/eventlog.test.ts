@@ -37,6 +37,21 @@ describe("event log", () => {
     expect(log.checkpoint()).toEqual({ number: 110n, hash: h(110) });
   });
 
+  it("says which events it holds: the same through polls that find nothing, another when one is added or taken away", () => {
+    const log = new EventLog(":memory:", identity);
+    expect(log.tip()).toBe("0:");
+    log.append([ev(101, 0), ev(102, 1)], { number: 110n, hash: h(110) });
+    const tip = log.tip();
+    expect(tip).toBe("2:102000001");
+    // A poll with no events moves the checkpoint and nothing else.
+    log.append([], { number: 111n, hash: h(111) });
+    log.append([], { number: 500n, hash: h(500) });
+    expect(log.tip()).toBe(tip);
+    log.append([ev(120, 0)], { number: 501n, hash: h(501) });
+    expect(log.tip()).not.toBe(tip);
+    log.close();
+  });
+
   it("rewinds to a fork point: later events go, the checkpoint moves to the kept block", () => {
     const log = new EventLog(":memory:", identity);
     log.append([ev(101, 0)], { number: 105n, hash: h(105) });

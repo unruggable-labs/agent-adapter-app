@@ -151,10 +151,10 @@ export class ChainRuntime implements ChainInfo {
     this.views = new ViewCache(o.store, o.client, { ...(this.enrichmentMode === "events" ? { eventOnly: true, batch: 10, concurrency: 1, gapMs: 1000, backfillPerHour: o.cardBackfillPerHour ?? 0 } : {}), canReadRpc: () => this.enrichmentMode !== "off" && this.canReadRpc("enrichment"), log: (line) => this.say(line) }, this.advisories);
     if (o.log?.connection) {
       const log = o.log;
-      this.readModel = new ReadModel(log.connection, o.store, (id) => this.views.holder(id), (order) => this.timeOf(order), this.views, () => {
-        const cp = log.checkpoint();
-        return `${log.count()}:${cp?.number ?? ""}:${cp?.hash ?? ""}`;
-      }, (line) => this.say(line));
+      this.readModel = new ReadModel(log.connection, o.store, (id) => this.views.holder(id), (order) => this.timeOf(order), this.views,
+        // The events, not the checkpoint: the checkpoint moves with every poll, and a stamp of it
+        // made every start find "another log" and build the tables again.
+        () => log.tip(), (line) => this.say(line));
       followHolders(this.advisories, this.readModel);
       this.readModel.ready();
       // The backstop: a few hundred rows a minute checked against the store, so a change nothing
@@ -176,6 +176,9 @@ export class ChainRuntime implements ChainInfo {
           this.say(`Requests: not taken: ${firstLine(e)}`);
         }
       }, 1_000).unref?.();
+      // The rows follow the events within a second. A request used to bring them up to date as it
+      // read; a process that serves from the file (reader.ts) asks nothing of this one, so it is done here.
+      setInterval(() => { try { this.readModel!.flush(); } catch (e) { this.say(`Read model: not written: ${firstLine(e)}`); } }, 1_000).unref?.();
       const check = setInterval(() => { try { this.readModel!.reconcile(RECONCILE_ROWS); this.readModel!.reconcileStatements(RECONCILE_ROWS); } catch (e) { this.say(`Read model: check failed: ${firstLine(e)}`); } }, 60_000);
       check.unref?.();
     }

@@ -130,7 +130,7 @@ async function measure(path: string): Promise<void> {
   const views = new ViewCache(store, {} as PublicClient, { eventOnly: true, batch: 10, concurrency: 1 }, advisories);
   row("load the advisories", ms(t2));
   // The identities table: built on the first start (and after a crash or a reorg), trusted after that.
-  const stamp = () => `${log.count()}:${log.checkpoint()?.number ?? ""}`;
+  const stamp = () => log.tip();
   const model = () => new ReadModel(log.connection, store, (id) => views.holder(id), (o) => log.blockTimestamp(o.blockNumber), views, stamp);
   const t3 = performance.now();
   model().ready();

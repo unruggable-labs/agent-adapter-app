@@ -278,6 +278,16 @@ export class EventLog {
     return { number: BigInt(number), hash: hash as Hex };
   }
 
+  /**
+   * Which events these are: how many, and the last one's place. It changes when an event is
+   * added or a reorg takes some away, and not otherwise - unlike the checkpoint, which moves with
+   * every poll whether or not anything happened.
+   */
+  tip(): string {
+    const r = this.db.prepare("SELECT COUNT(*) AS n, MAX(block_number * 1000000 + log_index) AS last FROM events").get() as { n: number; last: number | null };
+    return `${r.n}:${r.last ?? ""}`;
+  }
+
   count(): number {
     return (this.db.prepare("SELECT COUNT(*) AS n FROM events").get() as { n: number }).n;
   }
