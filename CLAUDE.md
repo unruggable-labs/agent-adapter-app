@@ -13,7 +13,24 @@ tooltips kept to the fewest sentences that do the job.
 ## Map
 
 - `indexer/` — event-sourced projection engine over the Adapter contracts (the adapter is
-  emit-only; the indexer IS the database — state is a fold over chain events). The event log is
+  emit-only; the indexer IS the database — state is a fold over chain events). **Two processes
+  an instance since Dec 2026:** the indexer (`serve.ts <hub|network>`) folds the chain, runs the
+  worker and writes the chain's SQLite file; the API (`serve.ts api <hub|network>`, `reader.ts`)
+  answers every request from that file and holds nothing but a cache that empties when the file
+  changes (`statements.ts`). A restart of the indexer is not an outage; the API restarts in a
+  couple of seconds. `ADAPTER_SPLIT=1` is what makes it two; without it (the demo, local dev)
+  one process does both, from memory. The same query code runs either way: `queries.ts`,
+  `service.ts` and `server.ts` are written against `StoreView` (`projection.ts`: the fold's
+  memory, or `sqlstore.ts`: its rows), `ViewReader` (`views.ts`) and `AdvisoryRead`/`TokenRead`.
+  `readmodel.ts` is the tables lists are asked of (identities, statements, with the columns
+  lists filter and sort by, and each row's state as the fold holds it): written when an event
+  touches a UBID, stamped with the log they were built from, checked 500 rows a minute against
+  the store. Tests ask every list, search and the whole API both ways (memory and file) and
+  require the same answers (`test/readmodel.test.ts`) - keep that true when a query changes.
+  Only the fold's own state (identities, statements, history) is in the indexer's memory;
+  cards, holders and token lists are read from their rows. `npm run bench` (`scripts/bench.ts`)
+  measures start and requests at a size; run it before and after changing how state is kept.
+  `/api/health` answers 200 or 503 with reasons. The event log is
   kept in SQLite (`eventlog.ts`, `data/<network>.sqlite`, `node:sqlite`, no native deps): a
   restart folds from the file and syncs from its checkpoint; a reorg truncates the log at the
   fork point and refolds (`ingest.ts`). The file is a copy of the chain - delete it to re-index.
@@ -66,12 +83,15 @@ tooltips kept to the fewest sentences that do the job.
 ## Deploy
 
 A deploy is started by hand: run the Deploy workflow on `main` (a push only runs the checks).
-It goes GitHub Action → Hetzner box shared with ens8004.xyz →
-systemd `adapter-indexer@<instance>` + Caddy. One static build; the app picks its site from
+It goes GitHub Action → Hetzner box shared with ens8004.xyz (a CX33: 4 vCPU, 8 GB) →
+systemd `adapter-indexer@<instance>` (on its port + 100) and `adapter-api@<instance>` (the
+public port) + Caddy. The deploy builds the app beside the live one and swaps it in, restarts
+each indexer (the API serving meanwhile) and then its API, and each must answer `/api/health`
+with 200; `Deploy` takes a `sha` to roll back to. One static build; the app picks its site from
 the hostname (`lib/chain.ts`): adapterscan.com is the multichain explorer (rows carry their
 `chain`, links and writes use the record's chain), testnet.adapterscan.com is Sepolia alone. Instances: `@sepolia` (8788) and `@hub` (8792, the mainnets in one process, serving
 the apex and each chain's own hostname) - the per-chain `@robinhood`/`@base` units are retired by
-the cutover in deploy/README.md. A chain's SQLite file is locked by one process. Live: testnet.adapterscan.com (Sepolia),
+the cutover in deploy/README.md. A chain's file has one writer (the lock is on `<chain>.sqlite.writer`) and any number of readers. Live: testnet.adapterscan.com (Sepolia),
 robinhood.adapterscan.com (Robinhood Chain, proxy 0x000000009d62675362a58911e3f32FEcf46F5E18,
 v0.0.17 from block 75810067), base.adapterscan.com (Base, proxy 0x270d25D2c59A8bcA1B0f40ad95fF7806c0025c27,
 v0.0.17 from block 52991843), Ethereum (proxy 0xde152AfB7db5373F34876E1499fbD893A82dD336, v0.0.17

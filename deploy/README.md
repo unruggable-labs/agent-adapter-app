@@ -7,9 +7,12 @@ Mirrors the conventions of the ens8004 repo's `deploy/` directory.
 What runs where:
 
 - `/srv/adapter` — this repo, `main` branch
-- `adapter-indexer@sepolia` — the Sepolia indexer (`indexer`, port 8788, localhost)
-- `adapter-indexer@hub` — the mainnets in one process (port 8792): Robinhood Chain, Base and
-  Ethereum (`HUB_NETWORKS=` in `/etc/adapter.env` overrides the list).
+- Each instance is two processes (see "Two processes" below; `ADAPTER_SPLIT=1` in
+  `/etc/adapter.env`): `adapter-indexer@<name>` indexes and writes the chains' files, on its
+  port + 100; `adapter-api@<name>` answers requests from them, on the public port.
+- `adapter-indexer@sepolia` + `adapter-api@sepolia` — Sepolia (API on 8788, indexer on 8888, localhost)
+- `adapter-indexer@hub` + `adapter-api@hub` — the mainnets (API on 8792, indexer on 8892):
+  Robinhood Chain, Base and Ethereum (`HUB_NETWORKS=` in `/etc/adapter.env` overrides the list).
   It serves adapterscan.com with every chain, and each chain's own hostname
   (`robinhood.adapterscan.com`, `base.adapterscan.com`) with that chain alone. A chain whose
   RPC fails stalls on its own and shows as `stalled` in `/api/overview`; the others carry on.
@@ -131,6 +134,8 @@ It is off until switched on, and with it off nothing changes:
    8892, localhost only, for its own health) and leaves the public port to the API.
 2. `deploy/setup.sh` as root. It installs `adapter-api@.service` and the sudoers lines that let
    the deploy restart it, restarts each indexer, then starts each API.
+
+It has been on since 21 Dec 2026 (done by hand that day; `setup.sh` does the same).
 
 To go back: remove the line and run `setup.sh` again. It stops the API units and the indexers
 take the public ports back.

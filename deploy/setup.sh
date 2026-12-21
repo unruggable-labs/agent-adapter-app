@@ -31,9 +31,16 @@ else
 fi
 
 echo "== 2/6 build =="
-as_deploy "cd $DIR/indexer && npm ci --no-audit --no-fund 2>&1 | tail -2"
-as_deploy "cd $DIR/app && npm ci --no-audit --no-fund 2>&1 | tail -2"
-as_deploy "cd $DIR/app && VITE_SEPOLIA_API=/api npm run build 2>&1 | tail -3"
+# The site may be live while this runs, so it is done the way a deploy does it
+# (.github/workflows/deploy.yml): dependencies are installed only where the lockfile changed
+# since the install that is there (npm ci empties node_modules first, under a running process),
+# and the app is built beside the one being served and swapped in whole (a build empties its
+# dist first, and one that fails must leave the site as it was).
+DEPS='want=$(sha256sum package-lock.json | cut -d" " -f1); if [ -d node_modules ] && [ "$(cat node_modules/.lock-sha256 2>/dev/null)" = "$want" ]; then echo "  dependencies unchanged"; else npm ci --no-audit --no-fund 2>&1 | tail -2; echo "$want" > node_modules/.lock-sha256; fi'
+as_deploy "cd $DIR/indexer && $DEPS"
+as_deploy "mkdir -p $DIR/app.build && find $DIR/app.build -mindepth 1 -maxdepth 1 ! -name node_modules -exec rm -rf {} + && git -C $DIR archive HEAD app | tar -x -C $DIR/app.build --strip-components=1"
+as_deploy "cd $DIR/app.build && $DEPS && VITE_SEPOLIA_API=/api npm run build 2>&1 | tail -3 && test -f dist/index.html"
+as_deploy "cd $DIR && rm -rf app/dist.new app/dist.old && cp -a app.build/dist app/dist.new && { [ ! -d app/dist ] || mv app/dist app/dist.old; } && mv app/dist.new app/dist && rm -rf app/dist.old"
 
 echo "== 3/6 sudoers (validated before install) =="
 visudo -cf "$DIR/deploy/adapter.sudoers"
