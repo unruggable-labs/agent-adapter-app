@@ -152,10 +152,13 @@ describe("collection watcher", () => {
     await expect(watcher.scan(200n)).rejects.toThrow("budget exhausted");
     expect(advisories.watchedTo).toBe(125n);
     expect(calls.map((c) => [c.from, c.to])).toEqual([[101n, 125n]]);
-    // The next scan starts after what was kept, at the span that worked, and still reports token 7.
+    // Token 7's mark was stored with the checkpoint that passed it, so the failed scan didn't lose it.
+    expect([...advisories.dirty.holders]).toEqual([ubid(PUNKS, 7n)]);
+    // The next scan starts after what was kept, at the span that worked.
     allowance = 100;
     const dirty = await watcher.scan(200n);
-    expect([...dirty.holders].sort()).toEqual([ubid(PUNKS, 7n), ubid(PUNKS, 8n)].sort());
+    expect([...dirty.holders]).toEqual([ubid(PUNKS, 8n)]);
+    expect([...advisories.dirty.holders].sort()).toEqual([ubid(PUNKS, 7n), ubid(PUNKS, 8n)].sort());
     expect(advisories.watchedTo).toBe(200n);
     expect(calls.map((c) => [c.from, c.to]).slice(1)).toEqual([[126n, 150n], [151n, 175n], [176n, 200n]]);
   });

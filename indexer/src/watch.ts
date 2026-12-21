@@ -1,5 +1,5 @@
 import { BaseError, ResponseBodyTooLargeError, type Address, type Hex, type PublicClient } from "viem";
-import type { AdvisoryStore } from "./advisories.js";
+import type { AdvisoryStore, Dirty } from "./advisories.js";
 import type { ProjectionStore } from "./projection.js";
 import { Standard } from "./ubid.js";
 
@@ -23,14 +23,7 @@ import { Standard } from "./ubid.js";
  * where binding gets popular can't run up the RPC bill.
  */
 
-export interface Dirty {
-  /** Records whose holder should be read again. */
-  holders: Set<Hex>;
-  /** Records whose card should be fetched again. */
-  cards: Set<Hex>;
-  /** Contracts whose facts (trust base, name, collection document) should be read again. */
-  contracts: Set<Address>;
-}
+export type { Dirty } from "./advisories.js";
 
 export interface WatchOptions {
   /** Addresses per eth_getLogs. Robinhood's public RPC takes 1,000 and refuses 5,000. */
@@ -90,9 +83,6 @@ export class CollectionWatcher {
   private capped = false;
   /** Blocks per eth_getLogs right now: `maxRange`, less while a stretch is too busy to read whole. */
   private span: bigint;
-  /** What a scan had marked when it failed part-way. Its ranges are behind `watchedTo` and won't be
-   *  read again, so the next scan hands these on. */
-  private pending: Dirty | null = null;
   /**
    * Contracts with a few bound tokens and a flood of transfers of everything else - the .eth
    * registrar sent 4,480 in 20 blocks, 3 MB, for a handful of bound names. Their transfers are
@@ -143,8 +133,9 @@ export class CollectionWatcher {
    * where it starts: the worker's first read of each record is the starting state.
    */
   async scan(to: bigint): Promise<Dirty> {
-    const dirty: Dirty = this.pending ?? { holders: new Set(), cards: new Set(), contracts: new Set() };
-    this.pending = null;
+    // What this scan marked. Each read's marks are stored with the checkpoint that passes it
+    // (advisories.ts), so neither a scan that fails part-way nor a restart loses one.
+    const dirty: Dirty = { holders: new Set(), cards: new Set(), contracts: new Set() };
     const from = this.advisories.watchedTo === null ? null : this.advisories.watchedTo + 1n;
     if (from === null) {
       this.advisories.write({ watchedTo: to });
@@ -167,7 +158,7 @@ export class CollectionWatcher {
         dirty.contracts.add(address);
         for (const ubids of tokens.values()) for (const u of ubids) dirty.holders.add(u);
       }
-      this.advisories.write({ watchedTo: to });
+      this.advisories.write({ watchedTo: to, marks: dirty });
       this.opts.onGap?.();
       return dirty;
     }
@@ -180,6 +171,7 @@ export class CollectionWatcher {
     let start = from;
     while (start <= to) {
       const end = start + this.span - 1n > to ? to : start + this.span - 1n;
+      const step: Dirty = { holders: new Set(), cards: new Set(), contracts: new Set() };
       try {
         const quiet = addresses.filter((a) => !this.busy.has(a));
         const narrowed = addresses.filter((a) => this.busy.has(a));
@@ -191,16 +183,16 @@ export class CollectionWatcher {
           for (let i = 0; i < ids.length; i += IDS_PER_CALL) found.push(...(await this.logs(narrowed, start, end, [[EVENTS.transfer.hash], null, null, ids.slice(i, i + IDS_PER_CALL)])));
         }
         this.noteBusy(found);
-        for (const log of found) this.mark(log, dirty);
+        for (const log of found) this.mark(log, step);
       } catch (e) {
-        if (end === start || !tooBig(e)) {
-          this.pending = dirty;
-          throw e;
-        }
+        if (end === start || !tooBig(e)) throw e;
         this.span = (end - start + 1n) / 2n || 1n;
         continue;
       }
-      this.advisories.write({ watchedTo: end });
+      this.advisories.write({ watchedTo: end, marks: step });
+      for (const u of step.holders) dirty.holders.add(u);
+      for (const u of step.cards) dirty.cards.add(u);
+      for (const a of step.contracts) dirty.contracts.add(a);
       start = end + 1n;
       if (this.span < this.opts.maxRange) this.span = this.span * 2n > this.opts.maxRange ? this.opts.maxRange : this.span * 2n;
     }

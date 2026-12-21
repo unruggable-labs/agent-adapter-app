@@ -86,8 +86,9 @@ const firstLine = (e: unknown) => (e instanceof Error ? e.message.split("\n")[0]
 
 export class ViewCache {
   readonly advisories: AdvisoryStore;
-  /** What the collection watcher marked and the worker hasn't read yet. */
-  private dirty: Dirty = { holders: new Set(), cards: new Set(), contracts: new Set() };
+  /** What the collection watcher marked and the worker hasn't read yet: the advisory store's own
+   *  sets, kept in the file, so a restart picks up where this process stopped. */
+  private dirty: Dirty;
   /** The registry newest first, rebuilt when it grows - the order unread identities are taken in. */
   private newest: IdentityState[] = [];
   private inflight = new Set<Hex>();
@@ -112,6 +113,7 @@ export class ViewCache {
   ) {
     this.opts = { eventOnly: false, canReadRpc: () => true, concurrency: 2, batch: 100, gapMs: 250, staleMs: 24 * 60 * 60_000, missStaleMs: 6 * 60 * 60_000, txRefBatch: 20, retryMs: 2 * 60_000, tickMs: 1000, backfillPerHour: 0, log: () => {}, ...opts };
     this.advisories = advisories ?? new AdvisoryStore();
+    this.dirty = this.advisories.dirty;
     if (this.opts.eventOnly) this.initialKeys = new Map([...this.store.identities.values()].map((id) => [id.ubid, cardKey(id)]));
     for (const id of this.store.identities.values()) if (this.advisories.card(id.ubid)?.card?.agentMetadataPending) this.pendingCards.add(id.ubid);
     this.multicall = Boolean(client.chain?.contracts?.multicall3?.address);
@@ -162,9 +164,7 @@ export class ViewCache {
 
   /** The collection watcher saw these change: read them ahead of everything else. */
   mark(d: Dirty) {
-    for (const u of d.holders) this.dirty.holders.add(u);
-    for (const u of d.cards) this.dirty.cards.add(u);
-    for (const a of d.contracts) this.dirty.contracts.add(a);
+    this.advisories.markAll(d);
     if (this.timer) this.pump();
   }
 
@@ -555,6 +555,52 @@ export class ViewCache {
     return out;
   }
 
+  /**
+   * Event-only mode: records with no holder reading at all. One was created while the request
+   * allowance was spent, or its first read went unanswered, and then a restart forgot it was new.
+   * "Who holds this" is the one thing a profile can't go without, so these get that read - the
+   * holder alone, a hundred to a Multicall3 call - and nothing else: no card, no contract facts.
+   * Only where the chain has Multicall3: without it this is a call per record, which is the sweep
+   * this mode exists to rule out. Found once per change in the registry's size, not on every tick.
+   */
+  private unheld = new Set<Hex>();
+  private unheldSize = -1;
+  private readingUnheld = false;
+  private readUnheld() {
+    if (!this.opts.eventOnly || !this.multicall || this.readingUnheld) return;
+    if (this.unheldSize !== this.store.identities.size) {
+      this.unheldSize = this.store.identities.size;
+      this.unheld = new Set([...this.store.identities.values()].filter((id) => !this.advisories.holder(id.ubid)).map((id) => id.ubid));
+    }
+    if (this.unheld.size === 0) return;
+    const now = Date.now();
+    const ids: IdentityState[] = [];
+    for (const ubid of this.unheld) {
+      const id = this.store.identities.get(ubid);
+      if (!id || this.advisories.holder(ubid)) this.unheld.delete(ubid);
+      else if (!this.inflight.has(ubid) && !this.backingOff(ubid, now)) ids.push(id);
+      if (ids.length >= this.opts.batch) break;
+    }
+    if (ids.length === 0) return;
+    this.readingUnheld = true;
+    for (const id of ids) this.inflight.add(id.ubid);
+    withRpcWorkload("enrichment", "profile", () => withRpcPurpose("ownership", () => this.holders(ids)))
+      .then((holders) => {
+        this.advisories.write({ holders });
+        for (const id of ids) {
+          if (holders.has(id.ubid)) this.unheld.delete(id.ubid);
+          else this.retryAt.set(id.ubid, Date.now() + this.opts.retryMs); // the RPC didn't answer: later
+        }
+      })
+      .catch(() => {
+        for (const id of ids) this.retryAt.set(id.ubid, Date.now() + this.opts.retryMs);
+      })
+      .finally(() => {
+        for (const id of ids) this.inflight.delete(id.ubid);
+        this.readingUnheld = false;
+      });
+  }
+
   private backingOff(ubid: Hex, now: number): boolean {
     return (this.retryAt.get(ubid) ?? 0) > now;
   }
@@ -637,6 +683,7 @@ export class ViewCache {
       });
       break;
     }
+    this.readUnheld();
     while (this.inflightBatches < this.opts.concurrency) {
       const ids = this.nextBatch();
       if (ids.length === 0) {

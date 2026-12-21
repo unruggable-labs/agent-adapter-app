@@ -45,6 +45,47 @@ export interface TxRefFact {
   at: number;
 }
 
+/**
+ * What the worker has been told to read again and hasn't yet: the collection watcher's marks
+ * (watch.ts) and the reads the RPC didn't answer. Kept in the file, because the watcher's
+ * checkpoint is: a mark that lived only in memory was lost by a restart while the checkpoint had
+ * already moved past the event behind it, so the record kept its old holder until its token
+ * moved again.
+ */
+export interface Dirty {
+  /** Records whose holder should be read again. */
+  holders: Set<Hex>;
+  /** Records whose card should be fetched again. */
+  cards: Set<Hex>;
+  /** Contracts whose facts (trust base, name, collection document) should be read again. */
+  contracts: Set<Address>;
+}
+
+/** A Set that is also rows in a table: adding and deleting write through. */
+class StoredSet<T extends string> extends Set<T> {
+  private put: ((key: T) => void) | null = null;
+  private drop: ((key: T) => void) | null = null;
+  /** `have` is what the table held; `put` and `drop` write a row and remove one. */
+  static of<T extends string>(have: T[], put: (key: T) => void, drop: (key: T) => void): StoredSet<T> {
+    const s = new StoredSet<T>(have);
+    s.put = put;
+    s.drop = drop;
+    return s;
+  }
+  override add(key: T): this {
+    if (!this.has(key)) {
+      super.add(key);
+      this.put?.(key);
+    }
+    return this;
+  }
+  override delete(key: T): boolean {
+    if (!super.delete(key)) return false;
+    this.drop?.(key);
+    return true;
+  }
+}
+
 /** Bumped when a stored shape changes. An older set of tables is dropped and read again. */
 const SCHEMA = "1";
 
@@ -54,6 +95,8 @@ export class AdvisoryStore {
   private readonly cards = new Map<Hex, CardFact>();
   private readonly txRefs = new Map<Hex, TxRefFact>();
   private watchCheckpoint: bigint | null = null;
+  /** What is waiting to be read again (see Dirty). The worker reads these sets and empties them as reads land. */
+  dirty: Dirty = { holders: new Set(), cards: new Set(), contracts: new Set() };
 
   constructor(private readonly db: DatabaseSync | null = null) {
     if (!db) return;
@@ -74,6 +117,12 @@ export class AdvisoryStore {
       CREATE TABLE IF NOT EXISTS advisory_cards (ubid TEXT PRIMARY KEY, key TEXT NOT NULL, card TEXT, at INTEGER NOT NULL) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS advisory_txrefs (hash TEXT PRIMARY KEY, found INTEGER NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID;
     `);
+    db.exec("CREATE TABLE IF NOT EXISTS advisory_dirty (kind TEXT NOT NULL, key TEXT NOT NULL, PRIMARY KEY (kind, key)) WITHOUT ROWID");
+    const put = db.prepare("INSERT OR IGNORE INTO advisory_dirty (kind, key) VALUES (?, ?)");
+    const drop = db.prepare("DELETE FROM advisory_dirty WHERE kind = ? AND key = ?");
+    const stored = <T extends string>(kind: string) =>
+      StoredSet.of<T>((db.prepare("SELECT key FROM advisory_dirty WHERE kind = ?").all(kind) as { key: T }[]).map((r) => r.key), (key) => void put.run(kind, key), (key) => void drop.run(kind, key));
+    this.dirty = { holders: stored<Hex>("holder"), cards: stored<Hex>("card"), contracts: stored<Address>("contract") };
     // Additive migration: never invalidate the existing cards to add URI provenance.
     const cardColumns = db.prepare("PRAGMA table_info(advisory_cards)").all() as { name: string }[];
     if (!cardColumns.some((c) => c.name === "sources")) db.exec("ALTER TABLE advisory_cards ADD COLUMN sources TEXT");
@@ -129,6 +178,8 @@ export class AdvisoryStore {
     cards?: Map<Hex, CardFact>;
     txRefs?: Map<Hex, TxRefFact>;
     watchedTo?: bigint;
+    /** Marks that go in with the checkpoint that passed the events behind them, or not at all. */
+    marks?: Dirty;
   }): void {
     for (const [k, v] of batch.holders ?? []) this.holders.set(k, v);
     for (const [k, v] of batch.contracts ?? []) this.contracts.set(k.toLowerCase() as Address, v);
@@ -136,7 +187,7 @@ export class AdvisoryStore {
     for (const [k, v] of batch.txRefs ?? []) this.txRefs.set(k.toLowerCase() as Hex, v);
     if (batch.watchedTo !== undefined) this.watchCheckpoint = batch.watchedTo;
     const db = this.db;
-    if (!db) return;
+    if (!db) return this.mark(batch.marks);
     const json = (v: unknown) => (v === null ? null : JSON.stringify(v));
     db.exec("BEGIN");
     try {
@@ -148,11 +199,24 @@ export class AdvisoryStore {
       for (const [k, v] of batch.cards ?? []) d.run(k, v.key, json(v.card), v.at, json(v.sources ?? null));
       const t = db.prepare("INSERT OR REPLACE INTO advisory_txrefs (hash, found, at) VALUES (?, ?, ?)");
       for (const [k, v] of batch.txRefs ?? []) t.run(k.toLowerCase(), v.found ? 1 : 0, v.at);
+      this.mark(batch.marks);
       if (batch.watchedTo !== undefined) db.prepare("INSERT OR REPLACE INTO advisory_meta (key, value) VALUES ('watch_checkpoint', ?)").run(batch.watchedTo.toString());
       db.exec("COMMIT");
     } catch (e) {
       db.exec("ROLLBACK");
       throw e;
     }
+  }
+
+  private mark(d?: Dirty) {
+    if (!d) return;
+    for (const u of d.holders) this.dirty.holders.add(u);
+    for (const u of d.cards) this.dirty.cards.add(u);
+    for (const a of d.contracts) this.dirty.contracts.add(a);
+  }
+
+  /** Many marks at once (a re-read of everything after a gap): one transaction, not one each. */
+  markAll(d: Dirty): void {
+    this.write({ marks: d });
   }
 }

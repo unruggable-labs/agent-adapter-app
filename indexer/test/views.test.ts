@@ -464,6 +464,48 @@ describe("identity views", () => {
     expect(views.summary(id).card?.image).toBe("https://example.com/token.png");
   });
 
+  it("a restart keeps what was waiting to be read: the watcher's mark is still there, and the holder is read", async () => {
+    const store = new ProjectionStore(CHAIN, ADAPTER);
+    store.apply(registered(1));
+    const log = new EventLog(":memory:", { chainId: CHAIN, adapter: ADAPTER, fromBlock: 1n });
+    const before = new AdvisoryStore(log.connection);
+    before.write({ holders: new Map([[UBID7, { holder: "0x3c44cdddb6a900fa2b585dd299e03d12fa4293bc", ownerless: false, at: 1 }]]) });
+    // The watcher saw token 7 move: the mark goes in with the checkpoint that passed the transfer.
+    before.write({ watchedTo: 500n, marks: { holders: new Set([UBID7]), cards: new Set(), contracts: new Set() } });
+
+    // The process stops before the worker's turn. The next one opens the same file.
+    const after = new AdvisoryStore(log.connection);
+    expect(after.watchedTo).toBe(500n);
+    expect([...after.dirty.holders]).toEqual([UBID7]);
+    const { client, calls } = fakeChain(true);
+    const views = new ViewCache(store, client, { eventOnly: true, tickMs: 5, gapMs: 0 }, after);
+    views.start();
+    try {
+      for (let i = 0; i < 100 && after.dirty.holders.size > 0; i++) await new Promise((resolve) => setTimeout(resolve, 5));
+      expect(views.views()[0].currentControllerHolder).toBe(ALICE);
+      expect(calls.filter((c) => c.includes("ownerOf"))).toEqual(["multicall ownerOf 7"]);
+    } finally { views.stop(); }
+    // Read, so no longer waiting - in the file too.
+    expect([...new AdvisoryStore(log.connection).dirty.holders]).toEqual([]);
+  });
+
+  it("event-only mode reads the holder, and only the holder, of a record that has none - where Multicall3 makes that one call", async () => {
+    const store = new ProjectionStore(CHAIN, ADAPTER);
+    for (let token = 1; token <= 250; token++) store.apply(registered(token, BigInt(token)));
+    // As after a restart: the records are there, nothing marks them new, and none has a holder reading.
+    const { client, calls } = fakeChain(true);
+    const views = new ViewCache(store, client, { eventOnly: true, tickMs: 5, gapMs: 0 });
+    views.start();
+    try {
+      for (let i = 0; i < 200 && views.read < 250; i++) await new Promise((resolve) => setTimeout(resolve, 5));
+      expect(views.read).toBe(250);
+      expect(calls.length).toBe(3); // 100, 100 and 50 holders: three calls, no cards, no contract facts
+      expect(calls.every((c) => c.startsWith("multicall ownerOf"))).toBe(true);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(calls.length).toBe(3); // and nothing more once they are read
+    } finally { views.stop(); }
+  });
+
   it("preserves the holder when an individual multicall result fails without a contract answer", async () => {
     const store = new ProjectionStore(CHAIN, ADAPTER);
     store.apply(registered(1));
