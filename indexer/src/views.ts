@@ -49,6 +49,12 @@ export interface Advisory {
 export interface ViewWorkerOptions {
   eventOnly: boolean;
   canReadRpc: () => boolean;
+  /**
+   * How many RPC requests this worker may still make this minute. A batch is sized to it: one
+   * started with less than it needs gets part-way, is refused the rest, and has spent requests
+   * on cards it can't finish. Infinity where nothing is counted.
+   */
+  rpcRoom: () => number;
   /** Batches in flight at once. */
   concurrency: number;
   /** Identities per batch: one Multicall3 call for the holders. */
@@ -81,6 +87,9 @@ type ContractCall = { address: Address; abi: typeof OWNER_OF_ABI | typeof OWNER_
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** One-call-each reads in flight at once, where there is no Multicall3: a metered RPC counts requests per second. */
 const FALLBACK_CONCURRENCY = 5;
+/** What a batch of full reads can cost: its holders (one call), a new contract's facts, and for each record a token URI and a registry URI. */
+const CALLS_PER_BATCH = 4;
+const CALLS_PER_RECORD = 2;
 /** Holders in one Multicall3 call on the holder-only lane: one request, whatever the batch of full reads is. */
 const HOLDERS_PER_CALL = 100;
 /** And for the records a full call didn't answer for. */
@@ -264,7 +273,7 @@ export class ViewCache extends ViewReader {
     advisories?: AdvisoryStore,
   ) {
     super(store, advisories ?? new AdvisoryStore());
-    this.opts = { eventOnly: false, canReadRpc: () => true, concurrency: 2, batch: 100, gapMs: 250, staleMs: 24 * 60 * 60_000, missStaleMs: 6 * 60 * 60_000, txRefBatch: 20, retryMs: 2 * 60_000, tickMs: 1000, backfillPerHour: 0, log: () => {}, ...opts };
+    this.opts = { eventOnly: false, canReadRpc: () => true, rpcRoom: () => Infinity, concurrency: 2, batch: 100, gapMs: 250, staleMs: 24 * 60 * 60_000, missStaleMs: 6 * 60 * 60_000, txRefBatch: 20, retryMs: 2 * 60_000, tickMs: 1000, backfillPerHour: 0, log: () => {}, ...opts };
     this.dirty = this.advisories.dirty;
     if (this.opts.eventOnly) this.initialKeys = new Map([...this.store.identities.values()].map((id) => [id.ubid, cardKey(id)]));
     for (const id of this.store.identities.values()) if (this.advisories.cardMeta(id.ubid)?.pending) this.pendingCards.add(id.ubid);
@@ -344,6 +353,9 @@ export class ViewCache extends ViewReader {
   private registryAddress: Address | null | undefined = undefined;
   /** Cards stored pending (the registration file couldn't be fetched), with the wait before the next try. */
   private pendingCards = new Set<Hex>();
+  /** The URI lookups a card got answers to before the RPC stopped answering, by the record they were for. Not stored: a restart asks again. */
+  private halfRead = new Map<Hex, { key: string; sources: { tokenUri?: string | null; agentUri?: string | null } }>();
+
   /**
    * How long to wait before trying a registration file again, for a card about to be stored as
    * pending: twice the last wait, up to `missStaleMs`. A first failure starts at `retryMs`. A
@@ -469,7 +481,10 @@ export class ViewCache extends ViewReader {
     const sourcesOf = (id: IdentityState) => {
       const had = this.advisories.card(id.ubid);
       // An earlier version's card of the same record: its URIs still hold, so only the document is fetched.
-      return !everything && !this.dirty.cards.has(id.ubid) && had && sameRecord(had.key, id) ? had.sources : undefined;
+      const stored = !everything && !this.dirty.cards.has(id.ubid) && had && sameRecord(had.key, id) ? had.sources : undefined;
+      // And what the last try got before the RPC stopped answering: asked once, not again.
+      const half = this.halfRead.get(id.ubid);
+      return half && half.key === cardKey(id) ? { ...half.sources, ...stored } : stored;
     };
     const registry = cardIds.some((id) => id.agentURI === null && id.agentIds.length > 0 && !(sourcesOf(id) && "agentUri" in sourcesOf(id)!)) ? await this.registry() : null;
     const now2 = Date.now();
@@ -482,8 +497,14 @@ export class ViewCache extends ViewReader {
           const details = await resolveCardDetails(this.client, id, registry, priority, sourcesOf(id));
           if (!details.complete) {
             deferred.push(id.ubid);
+            // The lookups that were answered are kept for the retry, so it asks only for the one that wasn't.
+            if (Object.keys(details.sources).length) {
+              if (this.halfRead.size >= 5_000) this.halfRead.clear();
+              this.halfRead.set(id.ubid, { key: cardKey(id), sources: details.sources });
+            }
             return;
           }
+          this.halfRead.delete(id.ubid);
           const resolved = details.card;
           const legacyKey = `2:${id.boundAddress}:${id.tokenId}:${id.standard}:${id.agentURI ?? ""}`;
           const previous = had && (sameRecord(had.key, id) || had.key === legacyKey) ? had.card : null;
@@ -651,10 +672,13 @@ export class ViewCache extends ViewReader {
     if (!this.opts.eventOnly) this.newestFirst();
     const out: IdentityState[] = [];
     const taken = new Set<Hex>();
+    // As many as the minute's allowance still covers, and none if it doesn't cover one: the rest wait for the next minute.
+    const most = Math.min(this.opts.batch, Math.floor((this.opts.rpcRoom() - CALLS_PER_BATCH) / CALLS_PER_RECORD));
+    if (most < 1) return out;
     const take = (id: IdentityState) => {
       out.push(id);
       taken.add(id.ubid);
-      return out.length >= this.opts.batch;
+      return out.length >= most;
     };
     const marked = (id: IdentityState) => this.dirty.holders.has(id.ubid) || this.dirty.cards.has(id.ubid) || this.dirty.contracts.has(id.boundAddress);
     for (const ubid of [...this.dirty.holders, ...this.dirty.cards]) {

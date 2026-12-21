@@ -335,6 +335,71 @@ describe("identity views", () => {
     } finally { clock.mockRestore(); vi.unstubAllGlobals(); }
   });
 
+  it("takes on what the minute's request allowance still covers, and starts nothing it can't finish", async () => {
+    const store = new ProjectionStore(CHAIN, ADAPTER);
+    for (let token = 1; token <= 40; token++) store.apply(registered(token, BigInt(token)));
+    const { client, calls } = fakeChain();
+    // An allowance of 16 requests a minute, counted as the chain is asked; the test turns the minute.
+    let used = 0;
+    const counting = new Proxy(client, { get: (t, k) => (k === "readContract" ? async (a: unknown) => { used++; return (t as any).readContract(a); } : (t as any)[k]) }) as PublicClient;
+    const lines: string[] = [];
+    const views = new ViewCache(store, counting, { eventOnly: true, batch: 10, concurrency: 1, tickMs: 5, gapMs: 0, rpcRoom: () => Math.max(0, 16 - used), log: (l) => lines.push(l) });
+    const all = [...store.identities.values()];
+    views.start();
+    try {
+      views.mark({ holders: new Set(), cards: new Set(all.map((i) => i.ubid)), contracts: new Set() });
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      // Stopped inside the allowance, with room it couldn't use for a whole record left over.
+      expect(used).toBeLessThanOrEqual(16);
+      expect(used).toBeGreaterThan(8);
+      const first = used;
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      expect(used).toBe(first); // and waits there
+      const readSoFar = all.filter((i) => views.advisories.cardMeta(i.ubid)).length;
+      expect(readSoFar).toBeGreaterThan(0);
+      expect(readSoFar).toBeLessThan(40);
+      used = 0; // the next minute
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      expect(all.filter((i) => views.advisories.cardMeta(i.ubid)).length).toBeGreaterThan(readSoFar);
+      expect(used).toBeLessThanOrEqual(16);
+      // Nothing was begun and then refused.
+      expect(lines.filter((l) => l.includes("didn't answer"))).toEqual([]);
+      expect(calls.length).toBeGreaterThan(0);
+    } finally { views.stop(); }
+  });
+
+  it("asks again only for the lookup the RPC didn't answer, not the one it did", async () => {
+    const store = new ProjectionStore(CHAIN, ADAPTER);
+    store.apply(registered(1));
+    const id = store.identities.get(UBID7)!;
+    id.agentIds = [7n];
+    const registry = "0x8004a169fb4a3325136eb29fa0ceb6d2e539a432";
+    const { client } = fakeChain(true);
+    const read = client.readContract.bind(client);
+    const asked: string[] = [];
+    let registryAnswers = false;
+    (client as unknown as { readContract: (a: any) => Promise<unknown> }).readContract = async (args) => {
+      if (args.functionName === "identityRegistry") return registry;
+      if (args.functionName === "tokenURI") {
+        const which = args.address === registry ? "registry" : "token";
+        asked.push(which);
+        if (which === "registry" && !registryAnswers) throw new HttpRequestError({ url: "https://rpc.example", details: "RPC request budget exhausted" });
+        return which === "registry" ? `data:application/json,${encodeURIComponent(JSON.stringify({ name: "Zori" }))}` : `data:application/json,${encodeURIComponent(JSON.stringify({ name: "Normie #7" }))}`;
+      }
+      return read(args);
+    };
+    const views = new ViewCache(store, client, { gapMs: 0, tickMs: 5, retryMs: 1, eventOnly: true });
+    await views.refreshMany([id], true);
+    expect(asked).toEqual(["token", "registry"]);
+    expect(views.advisories.card(UBID7)).toBeNull(); // not a reading: nothing stored
+    registryAnswers = true;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await views.refreshMany([id]);
+    expect(asked).toEqual(["token", "registry", "registry"]); // the token's URI was kept from the first try
+    expect(views.summary(id)).toMatchObject({ agentName: "Zori" });
+    expect(views.advisories.card(UBID7)?.sources).toMatchObject({ agentUri: expect.stringContaining("Zori") });
+  });
+
   it("queues an opened older profile without reading on the request, then refreshes it before the bulk backlog", async () => {
     const store = new ProjectionStore(CHAIN, ADAPTER);
     for (let token = 1; token <= 5; token++) store.apply(registered(token, BigInt(token)));

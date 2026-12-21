@@ -149,7 +149,7 @@ export class ChainRuntime implements ChainInfo {
     // Chain facts around each identity are read by this worker, never on a request, and kept in the
     // network's SQLite file beside the event log so a restart starts warm.
     this.advisories = new AdvisoryStore(o.log?.connection ?? null);
-    this.views = new ViewCache(o.store, o.client, { ...(this.enrichmentMode === "events" ? { eventOnly: true, batch: 10, concurrency: 1, gapMs: 1000, backfillPerHour: o.cardBackfillPerHour ?? 0 } : {}), canReadRpc: () => this.enrichmentMode !== "off" && this.canReadRpc("enrichment"), log: (line) => this.say(line) }, this.advisories);
+    this.views = new ViewCache(o.store, o.client, { ...(this.enrichmentMode === "events" ? { eventOnly: true, batch: 10, concurrency: 1, gapMs: 1000, backfillPerHour: o.cardBackfillPerHour ?? 0 } : {}), canReadRpc: () => this.enrichmentMode !== "off" && this.canReadRpc("enrichment"), rpcRoom: () => this.rpcRoom("enrichment"), log: (line) => this.say(line) }, this.advisories);
     if (o.log?.connection) {
       const log = o.log;
       this.readModel = new ReadModel(log.connection, o.store, (id) => this.views.holder(id), (order) => this.timeOf(order), this.views,
@@ -358,6 +358,14 @@ export class ChainRuntime implements ChainInfo {
     if (!budget) return true;
     const allocation = budget.workloads[workload];
     return !budget.expired && budget.remaining > 0 && budget.minuteUsed < budget.minuteLimit && allocation.remaining > 0 && allocation.minuteUsed < allocation.minuteLimit;
+  }
+
+  /** Requests a workload may still make this minute, under its own allowance and the one all share. */
+  private rpcRoom(workload: RpcWorkload): number {
+    const budget = this.rpcBudget?.();
+    if (!budget) return Infinity;
+    const allocation = budget.workloads[workload];
+    return Math.max(0, Math.min(budget.minuteLimit - budget.minuteUsed, allocation.minuteLimit - allocation.minuteUsed));
   }
 
   private polling = false;
