@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { DatabaseSync } from "node:sqlite";
+import { beforeEach, describe, expect, it } from "vitest";
 import type { Address, PublicClient } from "viem";
 import { ProjectionStore, type LogEvent } from "../src/projection.js";
 import { listCollectionTokens, type ChainScope } from "../src/queries.js";
@@ -50,13 +51,18 @@ function setup(contract: Contract, opts: ConstructorParameters<typeof TokenInven
   const store = new ProjectionStore(CHAIN, ADAPTER);
   store.apply(registered(1, PUNKS, 2n));
   const { client, state } = fakeChain({ [PUNKS]: contract });
-  const inv = new TokenInventory(store, client, null, { batch: 4, ...opts });
+  // Each test runs twice: the lists held in memory (no file: a test, the demo), and kept in a file as a chain's are.
+  const inv = new TokenInventory(store, client, FILED ? new DatabaseSync(":memory:") : null, { batch: 4, ...opts });
   return { store, inv, state, client };
 }
 
 const owners = (entries: [bigint, Address][]) => new Map(entries);
 
-describe("token inventory", () => {
+let FILED = false;
+
+describe.each([["held in memory", false], ["kept in a file", true]])("token inventory, %s", (_how, filed) => {
+  beforeEach(() => { FILED = filed; });
+
   it("lists a collection whose ids count up, stopping once it has found the supply", async () => {
     const { inv, state } = setup({ owners: owners([[1n, ALICE], [2n, BOB], [3n, ALICE], [4n, BOB], [5n, ALICE]]) });
     expect(inv.listing(PUNKS)).toBeNull();

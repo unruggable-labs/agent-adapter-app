@@ -5,7 +5,7 @@ import { warmPictures } from "./pictures.js";
 import type { ProjectionStore } from "./projection.js";
 import { withRpcWorkload } from "./rpc-budget.js";
 import { Standard } from "./ubid.js";
-import { epoch } from "./statements.js";
+import { epoch, statement } from "./statements.js";
 
 /**
  * Every token of a collection, not only the ones with a record: which exist and who holds each.
@@ -167,7 +167,13 @@ export class SqlTokens implements TokenRead {
 export class TokenInventory implements TokenRead {
   readonly opts: TokenInventoryOptions;
   private readonly listings = new Map<Address, Listing>();
+  /**
+   * The tokens. With a file they are in the file - there are hundreds of thousands, about 130 MB
+   * held in memory across the mainnets - and here is only how many each collection has (`counts`).
+   * Without one (a test, the demo) they are all here.
+   */
   private readonly tokens = new Map<Address, Map<bigint, TokenFact>>();
+  private readonly counts = new Map<Address, number>();
   /** Token ids in order, per collection: built when asked for, dropped when the set changes. */
   private readonly sorted = new Map<Address, bigint[]>();
   /** The tokens a running listing has seen: what it didn't see is gone when it finishes. Not stored - a restart starts the listing again. */
@@ -214,10 +220,13 @@ export class TokenInventory implements TokenRead {
     // A list that grew past the limit (transfers used to add to it without one) is dropped before
     // anything is read: millions of rows in memory is a process that can't start.
     for (const r of db.prepare("SELECT address, COUNT(*) AS n FROM collection_tokens GROUP BY address HAVING n > ?").all(this.opts.maxTokens) as { address: Address; n: number }[]) this.tooBig(r.address, r.n, Date.now());
-    // A row at a time: `all()` would hold every row twice while the maps are built.
-    for (const r of db.prepare("SELECT address, token_id, holder, name, image, meta_at FROM collection_tokens").iterate() as Iterable<{ address: Address; token_id: string; holder: Address; name: string | null; image: string | null; meta_at: number | null }>) {
-      this.of(r.address).set(BigInt(r.token_id), { holder: r.holder, name: r.name, image: r.image, metaAt: r.meta_at });
-    }
+    // The rows stay in the file; how many each collection has is all that is read.
+    for (const r of db.prepare("SELECT address, COUNT(*) AS n FROM collection_tokens GROUP BY address").all() as { address: Address; n: number }[]) this.counts.set(r.address, r.n);
+  }
+
+  /** How many tokens a collection's list has. */
+  private size(address: Address): number {
+    return this.db ? this.counts.get(address) ?? 0 : this.tokens.get(address)?.size ?? 0;
   }
 
   // ------------------------------------------------------------------ reading (no chain)
@@ -227,21 +236,25 @@ export class TokenInventory implements TokenRead {
     const l = this.listings.get(address);
     if (!l) return null;
     // A collection being read again still has yesterday's full list: that is what a page shows.
-    return { state: l.listedAt !== null && l.state === "listing" ? "listed" : l.state, tokens: this.tokens.get(address)?.size ?? 0 };
+    return { state: l.listedAt !== null && l.state === "listing" ? "listed" : l.state, tokens: this.size(address) };
   }
 
   /** A collection's token ids, lowest first. */
   ids(address: Address): bigint[] {
+    const inOrder = (ids: bigint[]) => ids.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    if (this.db) return inOrder((statement(this.db, "SELECT token_id FROM collection_tokens WHERE address = ?").all(address) as { token_id: string }[]).map((r) => BigInt(r.token_id)));
     let ids = this.sorted.get(address);
     if (!ids) {
-      ids = [...(this.tokens.get(address)?.keys() ?? [])].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+      ids = inOrder([...(this.tokens.get(address)?.keys() ?? [])]);
       this.sorted.set(address, ids);
     }
     return ids;
   }
 
   token(address: Address, tokenId: bigint): TokenFact | null {
-    return this.tokens.get(address)?.get(tokenId) ?? null;
+    if (!this.db) return this.tokens.get(address)?.get(tokenId) ?? null;
+    const r = statement(this.db, "SELECT holder, name, image, meta_at FROM collection_tokens WHERE address = ? AND token_id = ?").get(address, tokenId.toString()) as { holder: Address; name: string | null; image: string | null; meta_at: number | null } | undefined;
+    return r ? { holder: r.holder, name: r.name, image: r.image, metaAt: r.meta_at } : null;
   }
 
   // ------------------------------------------------------------------ what the watcher hands over
@@ -254,7 +267,7 @@ export class TokenInventory implements TokenRead {
     const had = this.token(address, tokenId);
     // A contract that never said its supply (so it was listed by trying ids) can turn out to have
     // millions of tokens: its transfers say so. Past the limit it isn't one we list.
-    if (!had && (this.tokens.get(address)?.size ?? 0) >= this.opts.maxTokens) return this.tooBig(address, this.opts.maxTokens + 1, Date.now());
+    if (!had && this.size(address) >= this.opts.maxTokens) return this.tooBig(address, this.opts.maxTokens + 1, Date.now());
     this.put(address, tokenId, { holder: to.toLowerCase() as Address, name: had?.name ?? null, image: had?.image ?? null, metaAt: had?.metaAt ?? null });
     this.seen.get(address)?.add(tokenId);
   }
@@ -392,7 +405,7 @@ export class TokenInventory implements TokenRead {
       return;
     }
     // What this listing didn't see no longer exists (burned), or never did.
-    for (const id of [...(this.tokens.get(address)?.keys() ?? [])]) if (!seen.has(id)) this.remove(address, id);
+    for (const id of this.ids(address).slice()) if (!seen.has(id)) this.remove(address, id);
     if (l.listedAt === null) this.opts.log(`Tokens: ${address} listed, ${seen.size} tokens (${l.method})`);
     this.setListing(address, { ...l, state: "listed", listedAt: now, checkedAt: now });
   }
@@ -491,20 +504,31 @@ export class TokenInventory implements TokenRead {
   }
 
   private put(address: Address, tokenId: bigint, t: TokenFact) {
+    if (this.db) {
+      // INSERT OR REPLACE doesn't say which it did, and the count has to know.
+      const isNew = statement(this.db, "SELECT 1 FROM collection_tokens WHERE address = ? AND token_id = ?").get(address, tokenId.toString()) === undefined;
+      statement(this.db, "INSERT OR REPLACE INTO collection_tokens (address, token_id, holder, name, image, meta_at) VALUES (?, ?, ?, ?, ?, ?)").run(address, tokenId.toString(), t.holder, t.name, t.image, t.metaAt);
+      if (isNew) this.counts.set(address, (this.counts.get(address) ?? 0) + 1);
+      return;
+    }
     const m = this.of(address);
     if (!m.has(tokenId)) this.sorted.delete(address);
     m.set(tokenId, t);
-    this.db?.prepare("INSERT OR REPLACE INTO collection_tokens (address, token_id, holder, name, image, meta_at) VALUES (?, ?, ?, ?, ?, ?)").run(address, tokenId.toString(), t.holder, t.name, t.image, t.metaAt);
   }
 
   private remove(address: Address, tokenId: bigint) {
+    if (this.db) {
+      const gone = Number(statement(this.db, "DELETE FROM collection_tokens WHERE address = ? AND token_id = ?").run(address, tokenId.toString()).changes) > 0;
+      if (gone) this.counts.set(address, Math.max(0, (this.counts.get(address) ?? 0) - 1));
+      return;
+    }
     if (!this.tokens.get(address)?.delete(tokenId)) return;
     this.sorted.delete(address);
-    this.db?.prepare("DELETE FROM collection_tokens WHERE address = ? AND token_id = ?").run(address, tokenId.toString());
   }
 
   private clear(address: Address) {
     this.tokens.delete(address);
+    this.counts.delete(address);
     this.sorted.delete(address);
     this.seen.delete(address);
     this.db?.prepare("DELETE FROM collection_tokens WHERE address = ?").run(address);
