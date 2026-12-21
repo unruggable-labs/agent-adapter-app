@@ -237,6 +237,8 @@ export interface CollectionRow {
   standardName: string;
   identities: number;
   registered: number;
+  /** The stars its agents have between them. Older indexers omit it. */
+  stars?: number;
   /** Up to four of its newest tokens' pictures. */
   previews: string[];
   latest: Order;

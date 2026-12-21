@@ -393,6 +393,9 @@ describe("collections, from the table", () => {
     expect(punks.name).toBe("DemoPunks");
     expect(punks.previews.length).toBeGreaterThan(0);
     expect(punks.registered).toBe(1);
+    // Its agents' stars, added up: the same from the table as from walking the statements.
+    expect(punks.stars).toBeGreaterThan(3);
+    expect(punks.stars).toBe([...a.store.identities.values()].filter((i) => i.boundAddress === PUNKS).reduce((n, i) => n + a.store.reputation(i.ubid).stars, 0));
   });
 });
 

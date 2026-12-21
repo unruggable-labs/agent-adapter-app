@@ -114,6 +114,7 @@ export function CollectionPage({ chain, address }: { chain: string; address: str
       <div className="row" style={{ gap: 28, margin: "18px 0 16px" }}>
         <Stat n={c.identities.toLocaleString()} label={c.identities === 1 ? "agent" : "agents"} />
         <Stat n={c.registered.toLocaleString()} label="registered on ERC-8004" />
+        {c.stars !== undefined && <Stat n={c.stars.toLocaleString()} label={c.stars === 1 ? "star" : "stars"} />}
       </div>
 
       <div className="row wrap" style={{ gap: 12, marginBottom: 16 }}>

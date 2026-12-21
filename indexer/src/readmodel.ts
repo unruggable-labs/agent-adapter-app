@@ -100,7 +100,7 @@ const tokenKey = (id: bigint) => id.toString(16).padStart(64, "0");
 /** What lists filter and order by. Every one ends newest first, the order within any filter. */
 const INDEXES: [string, string][] = [
   // Everything the collections list groups and counts, so it reads this index and never the rows.
-  ["rm_identities_collections", "bound, standard, registration, created_block, created_index, created_time"],
+  ["rm_identities_collection_counts", "bound, standard, registration, created_block, created_index, created_time, stars"],
   ["rm_identities_newest", "created_block DESC, created_index DESC"],
   ["rm_identities_bound", "bound, created_block DESC, created_index DESC"],
   ["rm_identities_holder", "holder, created_block DESC, created_index DESC"],
@@ -126,6 +126,8 @@ export interface CollectionRef {
   address: Address;
   identities: number;
   registered: number;
+  /** The stars its identities have between them. */
+  stars: number;
   latest: OrderKey;
   /** The newest identity's block time. */
   time: number | null;
@@ -290,7 +292,7 @@ export class Tables {
     const args = bound ? [...exclude, bound] : exclude;
     // (block, index) as one number, so MAX and MIN pick a row's pair together. An index is under a million.
     const key = "created_block * 1000000 + created_index";
-    const groups = this.db.prepare(`SELECT bound, COUNT(*) AS n, SUM(registration = 'registered') AS minted, MAX(${key}) AS newest, MAX(created_time) AS time FROM rm_identities WHERE ${not}${one} GROUP BY bound`).all(...args) as { bound: Address; n: number; minted: number; newest: number; time: number | null }[];
+    const groups = this.db.prepare(`SELECT bound, COUNT(*) AS n, SUM(registration = 'registered') AS minted, SUM(stars) AS stars, MAX(${key}) AS newest, MAX(created_time) AS time FROM rm_identities WHERE ${not}${one} GROUP BY bound`).all(...args) as { bound: Address; n: number; minted: number; stars: number; newest: number; time: number | null }[];
     const standards = this.db.prepare(`SELECT bound, standard, COUNT(*) AS n, MIN(${key}) AS first FROM rm_identities WHERE ${not}${one} GROUP BY bound, standard`).all(...args) as { bound: Address; standard: number; n: number; first: number }[];
     const most = new Map<Address, { standard: number; n: number; first: number }>();
     for (const s of standards) {
@@ -298,7 +300,7 @@ export class Tables {
       if (!best || s.n > best.n || (s.n === best.n && s.first < best.first)) most.set(s.bound, s);
     }
     return groups.map((g) => ({
-      address: g.bound, identities: g.n, registered: g.minted, time: g.time,
+      address: g.bound, identities: g.n, registered: g.minted, stars: g.stars, time: g.time,
       latest: { blockNumber: BigInt(Math.floor(g.newest / 1_000_000)), logIndex: g.newest % 1_000_000 },
       standard: most.get(g.bound)!.standard,
     }));
@@ -418,6 +420,7 @@ export class ReadModel extends Tables {
   }
 
   private index(): void {
+    this.db.exec("DROP INDEX IF EXISTS rm_identities_collections"); // the same without the stars, from before a collection's were added up
     for (const [name, columns] of INDEXES) this.db.exec(`CREATE INDEX IF NOT EXISTS ${name} ON rm_identities (${columns})`);
     for (const [name, columns] of STATEMENT_INDEXES) this.db.exec(`CREATE INDEX IF NOT EXISTS ${name} ON rm_attestations (${columns})`);
   }

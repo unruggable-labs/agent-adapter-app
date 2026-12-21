@@ -572,6 +572,8 @@ export interface CollectionRow {
   identities: number;
   /** Identities with an ERC-8004 agent minted. */
   registered: number;
+  /** The stars its identities have between them. */
+  stars: number;
   /** Up to four of its newest tokens' pictures. */
   previews: string[];
   /** Its newest identity. */
@@ -597,12 +599,13 @@ function collections(chains: ChainScope[]): { c: ChainScope; row: CollectionRow 
       if (g) g.push(id);
       else groups.set(id.boundAddress, [id]);
     }
-    for (const [address, ids] of groups) out.push({ c, row: collectionRow(c, address, ids) });
+    const stars = c.store.starCounts();
+    for (const [address, ids] of groups) out.push({ c, row: collectionRow(c, address, ids, stars) });
   }
   return out;
 }
 
-function collectionRow(c: ChainScope, address: Address, ids: IdentityState[]): CollectionRow {
+function collectionRow(c: ChainScope, address: Address, ids: IdentityState[], stars: Map<Hex, number>): CollectionRow {
   const facts = c.views.advisories.contract(address);
   const newest = [...ids].sort((a, b) => newestFirst(a.created, b.created));
   const previews: string[] = [];
@@ -624,6 +627,7 @@ function collectionRow(c: ChainScope, address: Address, ids: IdentityState[]): C
     standardName: STANDARD_NAMES[standard],
     identities: ids.length,
     registered: ids.filter((i) => i.agentIds.length > 0).length,
+    stars: ids.reduce((n, i) => n + (stars.get(i.ubid) ?? 0), 0),
     previews: previews.map((p) => shownPicture(p)!),
     latest: newest[0].created,
     listing: c.tokens?.listing(address) ?? null,
@@ -659,6 +663,7 @@ function collectionFromTable(c: ChainScope, g: CollectionRef): CollectionRow {
     standardName: STANDARD_NAMES[g.standard],
     identities: g.identities,
     registered: g.registered,
+    stars: g.stars,
     previews: previews.map((p) => shownPicture(p)!),
     latest: g.latest,
     listing: c.tokens?.listing(g.address) ?? null,
@@ -698,7 +703,7 @@ export function collectionView(chains: ChainScope[], raw: string): CollectionRow
   return chains.flatMap((c) => {
     if (c.readModel && (c.readModel.flush(), c.readModel.usable)) return c.readModel.collections(NOT_COLLECTIONS, address).map((g) => collectionFromTable(c, g));
     const ids = [...folded(c).identities.values()].filter((i) => i.boundAddress === address && !ACCOUNT_STANDARDS.has(i.standard));
-    return ids.length ? [collectionRow(c, address, ids)] : [];
+    return ids.length ? [collectionRow(c, address, ids, c.store.starCounts(address))] : [];
   });
 }
 
