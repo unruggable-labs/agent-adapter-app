@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import { statement } from "./statements.js";
 import type { Address, Hex } from "viem";
 import type { Collection } from "./collection.js";
 import type { Card, CardSources } from "./images.js";
@@ -106,22 +107,22 @@ export class SqlAdvisories implements AdvisoryRead {
   constructor(private readonly db: DatabaseSync) {}
 
   holder(ubid: Hex): HolderFact | null {
-    const r = this.db.prepare("SELECT holder, ownerless, at FROM advisory_holders WHERE ubid = ?").get(ubid) as { holder: Address | null; ownerless: number | null; at: number } | undefined;
+    const r = statement(this.db, "SELECT holder, ownerless, at FROM advisory_holders WHERE ubid = ?").get(ubid) as { holder: Address | null; ownerless: number | null; at: number } | undefined;
     return r ? { holder: r.holder, ownerless: r.ownerless === null ? null : r.ownerless === 1, at: r.at } : null;
   }
 
   contract(address: Address): ContractFacts | null {
-    const r = this.db.prepare("SELECT trust_base, name, collection, at FROM advisory_contracts WHERE address = ?").get(address.toLowerCase()) as { trust_base: string | null; name: string | null; collection: string | null; at: number } | undefined;
+    const r = statement(this.db, "SELECT trust_base, name, collection, at FROM advisory_contracts WHERE address = ?").get(address.toLowerCase()) as { trust_base: string | null; name: string | null; collection: string | null; at: number } | undefined;
     return r ? { trustBase: r.trust_base === null ? null : (JSON.parse(r.trust_base) as TrustBase), name: r.name, collection: r.collection === null ? null : (JSON.parse(r.collection) as Collection), at: r.at } : null;
   }
 
   card(ubid: Hex): CardFact | null {
-    const r = this.db.prepare("SELECT key, card, at, sources FROM advisory_cards WHERE ubid = ?").get(ubid) as { key: string; card: string | null; at: number; sources: string | null } | undefined;
+    const r = statement(this.db, "SELECT key, card, at, sources FROM advisory_cards WHERE ubid = ?").get(ubid) as { key: string; card: string | null; at: number; sources: string | null } | undefined;
     return r ? { key: r.key, card: r.card === null ? null : (JSON.parse(r.card) as Card), at: r.at, ...(r.sources ? { sources: JSON.parse(r.sources) as CardSources } : {}) } : null;
   }
 
   txRef(hash: Hex): TxRefFact | null {
-    const r = this.db.prepare("SELECT found, at FROM advisory_txrefs WHERE hash = ?").get(hash.toLowerCase()) as { found: number; at: number } | undefined;
+    const r = statement(this.db, "SELECT found, at FROM advisory_txrefs WHERE hash = ?").get(hash.toLowerCase()) as { found: number; at: number } | undefined;
     return r ? { found: r.found === 1, at: r.at } : null;
   }
 }

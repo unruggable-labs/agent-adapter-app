@@ -2,6 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { Address, Hex } from "viem";
 import type { Standard } from "./ubid.js";
 import { decode } from "./codec.js";
+import { statement } from "./statements.js";
 import { StoreView, type AgentState, type AttestationRecord, type HistoryEntry, type IdentityState, type WalletDesignation } from "./projection.js";
 
 /**
@@ -25,62 +26,62 @@ export class SqlStore extends StoreView {
   }
 
   identity(ubid: Hex): IdentityState | undefined {
-    const row = this.db.prepare("SELECT state FROM rm_identities WHERE ubid = ?").get(ubid) as { state: string } | undefined;
+    const row = statement(this.db, "SELECT state FROM rm_identities WHERE ubid = ?").get(ubid) as { state: string } | undefined;
     return row ? decode<IdentityState>(row.state) : undefined;
   }
 
   attestationsAbout(ubid: Hex): readonly AttestationRecord[] {
-    return (this.db.prepare("SELECT record FROM rm_attestations WHERE ubid = ? ORDER BY block, log_index").all(ubid) as { record: string }[]).map((r) => decode<AttestationRecord>(r.record));
+    return (statement(this.db, "SELECT record FROM rm_attestations WHERE ubid = ? ORDER BY block, log_index").all(ubid) as { record: string }[]).map((r) => decode<AttestationRecord>(r.record));
   }
 
   designation(address: Address): WalletDesignation | null {
-    const row = this.db.prepare("SELECT designation FROM rm_wallets WHERE address = ?").get(address) as { designation: string } | undefined;
+    const row = statement(this.db, "SELECT designation FROM rm_wallets WHERE address = ?").get(address) as { designation: string } | undefined;
     return row ? decode<WalletDesignation>(row.designation) : null;
   }
 
   /** One statement by its id. */
   attestation(id: Hex): AttestationRecord | undefined {
-    const row = this.db.prepare("SELECT record FROM rm_attestations WHERE attestation_id = ?").get(id) as { record: string } | undefined;
+    const row = statement(this.db, "SELECT record FROM rm_attestations WHERE attestation_id = ?").get(id) as { record: string } | undefined;
     return row ? decode<AttestationRecord>(row.record) : undefined;
   }
 
   /** Every event that touched a UBID, in log order; empty for one nothing has touched. */
   historyOf(ubid: Hex): HistoryEntry[] {
-    return (this.db.prepare("SELECT entry FROM rm_history WHERE ubid = ? ORDER BY seq").all(ubid) as { entry: string }[]).map((r) => decode<HistoryEntry>(r.entry));
+    return (statement(this.db, "SELECT entry FROM rm_history WHERE ubid = ? ORDER BY seq").all(ubid) as { entry: string }[]).map((r) => decode<HistoryEntry>(r.entry));
   }
 
   agent(agentId: bigint): AgentState | undefined {
-    const row = this.db.prepare("SELECT state FROM rm_agents WHERE agent_id = ?").get(agentId.toString()) as { state: string } | undefined;
+    const row = statement(this.db, "SELECT state FROM rm_agents WHERE agent_id = ?").get(agentId.toString()) as { state: string } | undefined;
     return row ? decode<AgentState>(row.state) : undefined;
   }
 
   identityRefs(): Iterable<{ ubid: Hex; boundAddress: Address; standard: Standard }> {
-    return this.db.prepare("SELECT ubid, bound AS boundAddress, standard FROM rm_identities ORDER BY created_block, created_index").all() as { ubid: Hex; boundAddress: Address; standard: Standard }[];
+    return statement(this.db, "SELECT ubid, bound AS boundAddress, standard FROM rm_identities ORDER BY created_block, created_index").all() as { ubid: Hex; boundAddress: Address; standard: Standard }[];
   }
 
   identitiesBoundTo(address: Address): IdentityState[] {
-    return (this.db.prepare("SELECT state FROM rm_identities WHERE bound = ? ORDER BY created_block, created_index").all(address) as { state: string }[]).map((r) => decode<IdentityState>(r.state));
+    return (statement(this.db, "SELECT state FROM rm_identities WHERE bound = ? ORDER BY created_block, created_index").all(address) as { state: string }[]).map((r) => decode<IdentityState>(r.state));
   }
 
   starCounts(bound?: Address): Map<Hex, number> {
     const rows = (bound
-      ? this.db.prepare("SELECT ubid, stars FROM rm_identities WHERE bound = ? AND stars > 0").all(bound)
-      : this.db.prepare("SELECT ubid, stars FROM rm_identities WHERE stars > 0").all()) as { ubid: Hex; stars: number }[];
+      ? statement(this.db, "SELECT ubid, stars FROM rm_identities WHERE bound = ? AND stars > 0").all(bound)
+      : statement(this.db, "SELECT ubid, stars FROM rm_identities WHERE stars > 0").all()) as { ubid: Hex; stars: number }[];
     return new Map(rows.map((r) => [r.ubid, r.stars]));
   }
 
   attestedUbids(): Set<Hex> {
-    return new Set((this.db.prepare("SELECT DISTINCT ubid FROM rm_attestations").all() as { ubid: Hex }[]).map((r) => r.ubid));
+    return new Set((statement(this.db, "SELECT DISTINCT ubid FROM rm_attestations").all() as { ubid: Hex }[]).map((r) => r.ubid));
   }
 
   registryCounts(): { projects: number; registered: number } {
-    return this.db.prepare("SELECT COUNT(DISTINCT bound) AS projects, COALESCE(SUM(registration = 'registered'), 0) AS registered FROM rm_identities").get() as { projects: number; registered: number };
+    return statement(this.db, "SELECT COUNT(DISTINCT bound) AS projects, COALESCE(SUM(registration = 'registered'), 0) AS registered FROM rm_identities").get() as { projects: number; registered: number };
   }
 
   /** How many of each there are: the figures an overview gives. */
   counts(): { identities: number; attestations: number; agents: number; dropped: number; inertRevocations: number } {
-    const n = (table: string) => (this.db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n;
-    const kept = this.db.prepare("SELECT value FROM rm_meta WHERE key = 'counts'").get() as { value: string } | undefined;
+    const n = (table: string) => (statement(this.db, `SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n;
+    const kept = statement(this.db, "SELECT value FROM rm_meta WHERE key = 'counts'").get() as { value: string } | undefined;
     const other = kept ? (JSON.parse(kept.value) as { agents: number; dropped: number; inertRevocations: number }) : { agents: 0, dropped: 0, inertRevocations: 0 };
     return { identities: n("rm_identities"), attestations: n("rm_attestations"), ...other };
   }

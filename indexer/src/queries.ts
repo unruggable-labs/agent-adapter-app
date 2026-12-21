@@ -639,12 +639,12 @@ const collectionName = (c: ChainScope, address: Address) => {
 /** A collection's row from its line of the table: the same row `collectionRow` makes from the identities. */
 function collectionFromTable(c: ChainScope, g: CollectionRef): CollectionRow {
   const facts = c.views.advisories.contract(g.address);
-  // The newest tokens' pictures, read a hundred identities at a time until four are found.
+  // The newest tokens' pictures, their cards read a few at a time until four are found: most
+  // collections have them in the first handful, and the chunks grow for the ones that don't.
   const previews: string[] = [];
-  for (let skip = 0; previews.length < PREVIEWS && skip < g.identities; skip += 100) {
-    for (const ubid of c.readModel!.newestOf(g.address, NOT_COLLECTIONS, 100, skip)) {
-      const id = c.store.identity(ubid);
-      const image = id ? c.views.summary(id).card?.image : null;
+  for (let skip = 0, take = 8; previews.length < PREVIEWS && skip < g.identities; skip += take, take = Math.min(take * 4, 500)) {
+    for (const ubid of c.readModel!.newestOf(g.address, NOT_COLLECTIONS, take, skip)) {
+      const image = c.views.advisories.card(ubid)?.card?.image;
       if (image && !previews.includes(image)) previews.push(image);
       if (previews.length === PREVIEWS) break;
     }
