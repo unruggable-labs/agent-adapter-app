@@ -298,6 +298,22 @@ describe("the API, from the file alone", () => {
       // ...and at the next look, the change.
       setFreshnessInterval(0);
       expect(await stars()).toBe(first + 2);
+      // A collection's bound tokens are kept the same way: the same lookup until a row changes, then a new one,
+      // from the file and in the process that writes it.
+      const punk = a.tokens.find((t) => t.boundAddress === PUNKS)!;
+      for (const tables of [a.file.readModel!, a.model]) {
+        const before = tables.boundTokens(PUNKS, Standard.ERC721);
+        expect(tables.boundTokens(PUNKS, Standard.ERC721)).toBe(before);
+        a.star(address(tables === a.model ? 0xe4 : 0xe3), punk.ubid);
+        a.model.flush();
+        const after = tables.boundTokens(PUNKS, Standard.ERC721);
+        expect(after).not.toBe(before);
+        expect(after.get(punk.tokenId)!.stars).toBe(before.get(punk.tokenId)!.stars + 1);
+      }
+      for (const chains of [[a.file], [a.memory]]) {
+        const top = JSON.parse((await handleApi(chains, `collection/${PUNKS}/tokens?sort=stars&limit=50`)).body).items.find((t: { tokenId: string }) => t.tokenId === punk.tokenId.toString());
+        expect(top.identity.reputation.stars).toBe(a.file.readModel!.boundTokens(PUNKS, Standard.ERC721).get(punk.tokenId)!.stars);
+      }
       // The status and the requests are not in the chain's file, so neither is a change to it.
       setFreshnessInterval(0);
       const kept = a.file.store.identity(ubid);

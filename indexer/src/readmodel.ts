@@ -344,13 +344,34 @@ export class Tables {
   /**
    * What a collection's list of tokens needs to know of each agent bound to one: which token, what
    * it is called and searched by, its agent ids and its stars. Columns, not the agents' records:
-   * a list asks this of every agent in the collection to show sixty tokens.
+   * a list asks this of every agent in the collection to show sixty tokens. By token id, and
+   * kept until the rows change: paging, sorting and searching one collection ask it again and
+   * again, and between two writes the answer is the one before. Shared - nobody may change it.
    */
-  boundTokens(bound: string, standard: number): BoundToken[] {
+  boundTokens(bound: string, standard: number): ReadonlyMap<bigint, BoundToken> {
     this.flush();
-    return (this.db.prepare("SELECT ubid, token_id, agent_ids, text, name, stars FROM rm_identities WHERE bound = ? AND standard = ?").all(bound, standard) as { ubid: Hex; token_id: string; agent_ids: string; text: string; name: string; stars: number }[])
-      .map((r) => ({ ubid: r.ubid, tokenId: BigInt(`0x${r.token_id}`), agentIds: r.agent_ids.trim() ? r.agent_ids.trim().split(" ") : [], text: r.text, name: r.name, stars: r.stars }));
+    const now = this.changes();
+    if (this.boundAt !== now || this.boundKept.size >= Tables.BOUND_KEPT) {
+      this.boundKept.clear();
+      this.boundAt = now;
+    }
+    const key = `${bound}:${standard}`;
+    let kept = this.boundKept.get(key);
+    if (!kept) {
+      kept = new Map();
+      for (const r of this.db.prepare("SELECT ubid, token_id, agent_ids, text, name, stars FROM rm_identities WHERE bound = ? AND standard = ?").all(bound, standard) as { ubid: Hex; token_id: string; agent_ids: string; text: string; name: string; stars: number }[]) {
+        const tokenId = BigInt(`0x${r.token_id}`);
+        kept.set(tokenId, { ubid: r.ubid, tokenId, agentIds: r.agent_ids.trim() ? r.agent_ids.trim().split(" ") : [], text: r.text, name: r.name, stars: r.stars });
+      }
+      this.boundKept.set(key, kept);
+    }
+    return kept;
   }
+
+  /** The collections whose bound tokens are kept at once: the few being browsed between two writes. */
+  private static readonly BOUND_KEPT = 16;
+  private readonly boundKept = new Map<string, Map<bigint, BoundToken>>();
+  private boundAt = -1;
 
   /** Every identity's UBID, oldest first. */
   ubids(): Hex[] {

@@ -737,13 +737,15 @@ export function listCollectionTokens(c: ChainScope, raw: string, p: URLSearchPar
   // The agent bound to each token: what the list filters, searches and sorts by, and no more.
   // From the table's columns where there is one - the agents' whole records are read for the
   // page's tokens only (`record`), not for every agent in the collection on every request.
-  const records = new Map<bigint, BoundToken>();
+  let records: ReadonlyMap<bigint, BoundToken>;
   if (c.readModel && (c.readModel.flush(), c.readModel.usable)) {
-    for (const r of c.readModel.boundTokens(address, Standard.ERC721)) records.set(r.tokenId, r);
+    records = c.readModel.boundTokens(address, Standard.ERC721);
   } else {
+    const folded = new Map<bigint, BoundToken>();
+    records = folded;
     const stars = c.store.starCounts(address);
     for (const id of c.store.identitiesBoundTo(address)) if (id.standard === Standard.ERC721) {
-      records.set(id.tokenId, { ubid: id.ubid, tokenId: id.tokenId, agentIds: id.agentIds.map(String), text: c.views.searchText(id), name: nameOf(c.views, id), stars: stars.get(id.ubid) ?? 0 });
+      folded.set(id.tokenId, { ubid: id.ubid, tokenId: id.tokenId, agentIds: id.agentIds.map(String), text: c.views.searchText(id), name: nameOf(c.views, id), stars: stars.get(id.ubid) ?? 0 });
     }
   }
   const holder = p.get("holder")?.toLowerCase();
