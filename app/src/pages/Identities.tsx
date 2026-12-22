@@ -4,7 +4,7 @@ import { CollectionTile } from "../components/collections";
 import { EventDate, Addr, ControllerCell, Modal, MultiSelect, Pager, registrationOf, RegistrationMark, Skeleton, SkeletonRows, StandardBadge, StatusBadge, Tip, UbidCell, type Registration } from "../components/ui";
 import { api, type IdentitiesQuery } from "../lib/api";
 import { useApp, useLive } from "../lib/app-state";
-import { IS_HUB, STANDARD_NAMES } from "../lib/chain";
+import { fmt, IS_HUB, STANDARD_NAMES } from "../lib/chain";
 import { setSearchParams, usePageParam, useSearchParams } from "../lib/url";
 
 const PAGE_SIZE = 25;
@@ -69,7 +69,7 @@ export function IdentitiesPage() {
       </div>
       <p className="page-sub">
         Register an agent identity. <i>Anything</i> can be registered as an agent identity - it will receive a UBID, a unique hash representing it.
-        {overview && overview.dropped > 0 && <span className="t3"> · {overview.dropped} events dropped at verification</span>}
+        {overview && overview.dropped > 0 && <span className="t3"> · {fmt(overview.dropped)} events dropped at verification</span>}
       </p>
 
       <StatPanels />
@@ -88,7 +88,7 @@ export function IdentitiesPage() {
           </svg>
           Filter{active > 0 && <span className="num"> · {active}</span>}
         </button>
-        {filtered && data && <span className="hint" style={{ margin: 0 }}>{data.total.toLocaleString()} {data.total === 1 ? "match" : "matches"}</span>}
+        {filtered && data && <span className="hint" style={{ margin: 0 }}>{data.total.toLocaleString("en-US")} {data.total === 1 ? "match" : "matches"}</span>}
       </div>
 
       <div className="card card-table table-scroll">
@@ -113,7 +113,7 @@ export function IdentitiesPage() {
                 <td><ControllerCell id={id} /></td>
                 <td><StatusBadge id={id} /></td>
                 <td className="td-center num">{id.reputation.ratingAverage === null ? <span className="t3">—</span> : id.reputation.ratingAverage.toFixed(0)}</td>
-                <td className="td-center num">{id.reputation.stars || <span className="t3">0</span>}</td>
+                <td className="td-center num">{id.reputation.stars ? fmt(id.reputation.stars) : <span className="t3">0</span>}</td>
                 <td><EventDate timestamp={id.created?.timestamp} recent /></td>
               </tr>
             ))}
@@ -127,17 +127,11 @@ export function IdentitiesPage() {
           </tbody>
         </table>
       </div>
-      <div className="row spread" style={{ marginTop: 10 }}>
-        {overview?.adapter ? (
+      <div className="row spread wrap" style={{ marginTop: 10 }}>
+        {overview?.adapter && (
           <p className="hint" style={{ margin: 0 }}>
             <Addr value={overview.adapter} n={42} /> is the adapter every UBID is scoped to on chain <b>{overview.chainId}</b>.
           </p>
-        ) : overview?.chains?.length ? (
-          <p className="hint" style={{ margin: 0 }}>
-            Every UBID is scoped to its chain's adapter, so the same token on two chains is two identities.
-          </p>
-        ) : (
-          <span />
         )}
         <Pager offset={page * PAGE_SIZE} limit={PAGE_SIZE} total={total} onChange={(o) => setPage(o / PAGE_SIZE)} />
       </div>
@@ -188,7 +182,7 @@ function CollectionStrip() {
     <div style={{ margin: "4px 0 18px" }}>
       <div className="row spread" style={{ marginBottom: 8 }}>
         <div className="section-label" style={{ margin: 0 }}>Top collections</div>
-        <button className="btn btn-ghost btn-sm" onClick={() => navigate("/collections")}>All {data ? data.total.toLocaleString() : ""} collections →</button>
+        <button className="btn btn-ghost btn-sm" onClick={() => navigate("/collections")}>All {data ? data.total.toLocaleString("en-US") : ""} collections →</button>
       </div>
       <div className="tile-grid tile-strip">
         {data ? data.items.map((c) => <CollectionTile key={`${c.chain}:${c.address}`} c={c} />) : Array.from({ length: STRIP }, (_, i) => <div key={i} className="tile is-loading" />)}
@@ -204,7 +198,7 @@ function CollectionStrip() {
  */
 function StatPanels() {
   const { overview } = useApp();
-  const n = (v: number | undefined) => (v === undefined ? <Skeleton w={40} /> : v.toLocaleString());
+  const n = (v: number | undefined) => (v === undefined ? <Skeleton w={40} /> : v.toLocaleString("en-US"));
   return (
     <div className="stat-panels">
       <div className="stat-panel">

@@ -320,8 +320,13 @@ export function utf8ToHex(s: string): Hex {
 }
 
 /** "1 star", "2 stars". Regular plurals only - the app has no irregular count nouns. */
+/** A count as the site writes one: 29,806. The same for every reader, whatever their browser's language. */
+export function fmt(n: number): string {
+  return n.toLocaleString("en-US");
+}
+
 export function plural(n: number, word: string): string {
-  return `${n} ${pluralise(n, word)}`;
+  return `${fmt(n)} ${pluralise(n, word)}`;
 }
 
 /** Just the noun, for places that render the number separately (stat tiles). */

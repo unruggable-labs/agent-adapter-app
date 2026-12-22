@@ -112,15 +112,15 @@ export function CollectionPage({ chain, address }: { chain: string; address: str
       </div>
 
       <div className="row" style={{ gap: 28, margin: "18px 0 16px" }}>
-        <Stat n={c.identities.toLocaleString()} label={c.identities === 1 ? "agent" : "agents"} />
-        <Stat n={c.registered.toLocaleString()} label="registered on ERC-8004" />
-        {c.stars !== undefined && <Stat n={c.stars.toLocaleString()} label={c.stars === 1 ? "star" : "stars"} />}
+        <Stat n={c.identities.toLocaleString("en-US")} label={c.identities === 1 ? "agent" : "agents"} />
+        <Stat n={c.registered.toLocaleString("en-US")} label="registered on ERC-8004" />
+        {c.stars !== undefined && <Stat n={c.stars.toLocaleString("en-US")} label={c.stars === 1 ? "star" : "stars"} />}
       </div>
 
       <div className="row wrap" style={{ gap: 12, marginBottom: 16 }}>
         <input className="input" type="search" aria-label="Search this collection" placeholder={view === "agents" ? "Search by name, token ID or ERC-8004 ID" : "Search by name or token ID"} style={{ maxWidth: 360 }} value={typed} onChange={(e) => setTyped(e.target.value)} />
         {q && <button className="btn btn-ghost btn-sm" onClick={() => setTyped("")}>Clear</button>}
-        {q && tokens && <span className="hint" style={{ margin: 0 }}>{tokens.total.toLocaleString()} {tokens.total === 1 ? "match" : "matches"}</span>}
+        {q && tokens && <span className="hint" style={{ margin: 0 }}>{tokens.total.toLocaleString("en-US")} {tokens.total === 1 ? "match" : "matches"}</span>}
         <span style={{ flex: 1 }} />
         <select className="select" aria-label="Order" style={{ width: "auto" }} value={(view === "agents" ? agentSort : tokenSort) ?? ""} onChange={(e) => setSort(e.target.value)}>
           {view === "agents" && <option value="">Newest first</option>}
@@ -139,7 +139,7 @@ export function CollectionPage({ chain, address }: { chain: string; address: str
         <a className="btn" href={bindHref} title="Hold a token from this collection? Give it an agent profile." onClick={(e) => { e.preventDefault(); navigate(bindHref); }}>Bind your token</a>
       </div>
       {view !== "agents" && listing?.state === "listing" && (
-        <p className="hint" style={{ margin: "0 0 12px" }}>Still reading this collection's tokens - {listing.tokens.toLocaleString()} so far.</p>
+        <p className="hint" style={{ margin: "0 0 12px" }}>Still reading this collection's tokens - {listing.tokens.toLocaleString("en-US")} so far.</p>
       )}
       {needsWallet ? (
         <div className="empty-icon">

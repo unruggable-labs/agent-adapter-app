@@ -408,6 +408,9 @@ input, textarea, select { font: inherit; color: inherit; }
 .row > .input, .row > .select, .row > .textarea { min-width: 0; }
 .wrap { flex-wrap: wrap; }
 .spread { justify-content: space-between; }
+/* A list's pager: to the right of its row; on a phone the whole row, the count left and the buttons right. */
+.pager { margin-left: auto; }
+@media (max-width: 720px) { .pager { flex: 1 1 100%; justify-content: space-between; } }
 .divider { border: none; border-top: 1px solid var(--border); margin: 14px 0; }
 
 .addr {

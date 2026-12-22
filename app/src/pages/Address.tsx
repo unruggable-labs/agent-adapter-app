@@ -4,7 +4,7 @@ import { EventDate, Ubid, Badge, ControllerCell, Pager, registrationOf, Section,
 import { api, type Identity } from "../lib/api";
 import { useApp, useLive } from "../lib/app-state";
 import { usePageParam } from "../lib/url";
-import { displayName, explorerAddressUrl, explorerName, HOME_ID, IS_HUB, plural, pluralise, STANDARD_NAMES } from "../lib/chain";
+import { displayName, explorerAddressUrl, explorerName, fmt, HOME_ID, IS_HUB, plural, pluralise, STANDARD_NAMES } from "../lib/chain";
 import { ChainTag } from "../components/chains";
 import { collectionPath } from "../components/collections";
 
@@ -126,7 +126,7 @@ export function AddressPage({ address }: { address: string }) {
           )}
         </Section>
 
-        <Section label={`Holds or controls · ${holdsTotal} ${holdsTotal === 1 ? "identity" : "identities"}`}>
+        <Section label={`Holds or controls · ${fmt(holdsTotal)} ${holdsTotal === 1 ? "identity" : "identities"}`}>
           {loading || !holds ? <Spinner /> : holdsTotal === 0 ? (
             <p className="t2 small" style={{ margin: 0 }}>No tokens or contracts this address currently controls have agent identities.</p>
           ) : (
@@ -140,7 +140,7 @@ export function AddressPage({ address }: { address: string }) {
         </Section>
 
         {boundTotal > 0 && (
-          <Section label={`Bound to this address · ${boundTotal} ${boundTotal === 1 ? "identity" : "identities"}`}>
+          <Section label={`Bound to this address · ${fmt(boundTotal)} ${boundTotal === 1 ? "identity" : "identities"}`}>
             <p className="t2 small" style={{ margin: "0 0 8px" }}>
               This address is a contract that identities are bound to - a collection, or a contract controlled by its owner or admins.
               {bound?.items[0] && bound.items[0].standard <= 4 && (

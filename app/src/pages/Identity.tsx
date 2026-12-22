@@ -22,6 +22,7 @@ import {
   toByteHex,
   hexToUtf8,
   utf8ToHex,
+  fmt,
 } from "../lib/chain";
 import { canSend, sendTx, setRegistryWallet } from "../lib/tx";
 import { ConnectWalletButton } from "../components/connect";
@@ -122,7 +123,7 @@ export function IdentityPage({ ubid, tab }: { ubid: string; tab: Tab }) {
           </div>
           {(counts.reviews > id.reputation.reviews.length || counts.interactions > id.reputation.interactions.length) && (
             <p className="t3 small" style={{ margin: "0 0 10px" }}>
-              Showing the newest {id.reputation.reviews.length + id.reputation.interactions.length}. Every statement is in the <a href={`/identity/${id.ubid}/history`} onClick={(e) => { e.preventDefault(); setTab("history"); }}>history</a>.
+              Showing the newest {fmt(id.reputation.reviews.length + id.reputation.interactions.length)}. Every statement is in the <a href={`/identity/${id.ubid}/history`} onClick={(e) => { e.preventDefault(); setTab("history"); }}>history</a>.
             </p>
           )}
           {id.reputation.reviews.map((r) => (
@@ -601,7 +602,7 @@ export function StarButton({ id }: { id: Identity }) {
       ) : (
         <>
           {starred ? "★" : "☆"} {starred ? "Starred" : "Star"}
-          {count > 0 && <span className="btn-star-count num">{count}</span>}
+          {count > 0 && <span className="btn-star-count num">{fmt(count)}</span>}
         </>
       )}
     </button>

@@ -92,7 +92,7 @@ export function LineChart({ series, height = 280, emptyText = "Nothing in this w
         {ticks.map((v) => (
           <g key={v}>
             <line x1={PAD.left} x2={W - PAD.right} y1={y(v)} y2={y(v)} className="chart-grid" />
-            <text x={PAD.left - 8} y={y(v)} className="chart-label" textAnchor="end" dominantBaseline="middle">{v.toLocaleString()}</text>
+            <text x={PAD.left - 8} y={y(v)} className="chart-label" textAnchor="end" dominantBaseline="middle">{v.toLocaleString("en-US")}</text>
           </g>
         ))}
         {dates.map((p, i) => (i % labelEvery === 0 || i === n - 1) && (
@@ -116,7 +116,7 @@ export function LineChart({ series, height = 280, emptyText = "Nothing in this w
         <div ref={tip} className="chart-tip" style={{ left: Math.max(8, Math.min(x(hover) - tipWidth / 2, W - tipWidth - 8)) }}>
           <div className="chart-tip-date">{fmtDate(dates[hover].t)}</div>
           {series.map((s) => (
-            <div key={s.key} className="chart-tip-row"><span className="chart-swatch" style={{ background: s.color }} />{s.label}<b className="num">{s.points[hover].v.toLocaleString()}</b></div>
+            <div key={s.key} className="chart-tip-row"><span className="chart-swatch" style={{ background: s.color }} />{s.label}<b className="num">{s.points[hover].v.toLocaleString("en-US")}</b></div>
           ))}
         </div>
       )}

@@ -3,7 +3,7 @@ import { ChartLegend, LineChart, type ChartSeries } from "../components/chart";
 import { ChainIcon } from "../components/chains";
 import { EventDate, MultiSelect, Pager, Skeleton, StandardBadge, Tip } from "../components/ui";
 import { statsApi, type ProjectRow, type StatsBucket, type StatsOverview, type StatsSeries } from "../lib/api";
-import { statsSourceFor, explorerOriginFor, NETWORKS, STANDARD_NAMES, type NetworkId } from "../lib/chain";
+import { fmt, statsSourceFor, explorerOriginFor, NETWORKS, STANDARD_NAMES, type NetworkId } from "../lib/chain";
 import { usePageParam } from "../lib/url";
 
 /**
@@ -361,7 +361,7 @@ export function StatsPage({ chains: offered, allChains = false }: { chains: Netw
               const on = !hidden.includes(s.key);
               return (
                 <button key={s.key} className={`btn btn-sm${on ? " is-active" : ""}`} aria-pressed={on} title={on ? "Take this line off the chart" : "Put this line back on the chart"} onClick={() => setHidden(on ? [...hidden, s.key] : hidden.filter((k) => k !== s.key))}>
-                  <span className="chart-swatch" style={{ background: s.color, opacity: on ? 1 : 0.35 }} />{s.label} <b className="num">{s.count.toLocaleString()}</b>
+                  <span className="chart-swatch" style={{ background: s.color, opacity: on ? 1 : 0.35 }} />{s.label} <b className="num">{s.count.toLocaleString("en-US")}</b>
                 </button>
               );
             })}
@@ -373,7 +373,7 @@ export function StatsPage({ chains: offered, allChains = false }: { chains: Netw
       <div className="card" style={{ marginBottom: 14 }}>
         <div className="row spread wrap" style={{ marginBottom: 8 }}>
           <div className="section-label" style={{ margin: 0 }}>Projects per {bucket}{cumulative ? ", cumulative" : ""}</div>
-          {growth && <span className="t3 small"><b className="num">{growth.projects[0].count.toLocaleString()}</b> new in this window</span>}
+          {growth && <span className="t3 small"><b className="num">{growth.projects[0].count.toLocaleString("en-US")}</b> new in this window</span>}
         </div>
         {growth ? <LineChart series={growth.projects} /> : <div className="chart-empty" style={{ height: 280 }}><Skeleton w="40%" /></div>}
         <p className="hint" style={{ margin: "8px 0 0" }}>A project is a collection or address that agents are bound to. It counts in the {bucket} its first agent appeared.</p>
@@ -385,7 +385,7 @@ export function StatsPage({ chains: offered, allChains = false }: { chains: Netw
           {growth && (
             <span className="row wrap" style={{ gap: 12 }}>
               {growth.wallets.map((s) => (
-                <span key={s.key} className="t3 small"><span className="chart-swatch" style={{ background: s.color }} />{s.label}{s.key === "new" && <> <b className="num">{s.count.toLocaleString()}</b></>}</span>
+                <span key={s.key} className="t3 small"><span className="chart-swatch" style={{ background: s.color }} />{s.label}{s.key === "new" && <> <b className="num">{s.count.toLocaleString("en-US")}</b></>}</span>
               ))}
             </span>
           )}
@@ -401,7 +401,7 @@ export function StatsPage({ chains: offered, allChains = false }: { chains: Netw
 
       {data && (
         <p className="hint" style={{ marginTop: 12 }}>
-          All time: {sumTotals(data, "identities").toLocaleString()} identities across {sumTotals(data, "projects").toLocaleString()} projects, {sumTotals(data, "attestations").toLocaleString()} attestations, {sumTotals(data, "events").toLocaleString()} events.
+          All time: {sumTotals(data, "identities").toLocaleString("en-US")} identities across {sumTotals(data, "projects").toLocaleString("en-US")} projects, {sumTotals(data, "attestations").toLocaleString("en-US")} attestations, {sumTotals(data, "events").toLocaleString("en-US")} events.
           {" "}Times are UTC.
         </p>
       )}
@@ -429,13 +429,13 @@ function Tile({ label, tip, figure, loading, href }: { href?: string; label: str
   const delta = figure.prior === 0 ? null : Math.round(((figure.value - figure.prior) / figure.prior) * 100);
   return (
     <div className="stat-panel">
-      <div className="stat-panel-n">{loading ? <Skeleton w={40} /> : figure.value.toLocaleString()}</div>
+      <div className="stat-panel-n">{loading ? <Skeleton w={40} /> : figure.value.toLocaleString("en-US")}</div>
       <div className="stat-panel-l row spread">
         <Tip tip={tip}>{href ? <a className="agent-link" href={href}>{label} →</a> : <span>{label}</span>}</Tip>
         {!loading && (
           delta === null
             ? figure.value > 0 && <span className="badge badge-outline" title="Nothing in the window before this one">new</span>
-            : <span className={`badge ${delta > 0 ? "badge-ok" : delta < 0 ? "badge-danger" : ""}`} title={`${figure.prior.toLocaleString()} in the window before`}>{delta > 0 ? "+" : ""}{delta}%</span>
+            : <span className={`badge ${delta > 0 ? "badge-ok" : delta < 0 ? "badge-danger" : ""}`} title={`${figure.prior.toLocaleString("en-US")} in the window before`}>{delta > 0 ? "+" : ""}{delta}%</span>
         )}
       </div>
     </div>
@@ -509,7 +509,7 @@ function ProjectsTable({ rows, allChains, window, compare, onToggleCompare }: { 
       <div className="row spread wrap" style={{ marginBottom: 8, alignItems: "flex-end", gap: 10 }}>
         <div>
           <div className="section-label" style={{ margin: "0 0 2px" }}>Projects</div>
-          <span className="t2 small">{rows ? `${shown.length.toLocaleString()} of ${rows.length.toLocaleString()}` : "…"} collections and contracts with identities</span>
+          <span className="t2 small">{rows ? `${shown.length.toLocaleString("en-US")} of ${rows.length.toLocaleString("en-US")}` : "…"} collections and contracts with identities</span>
         </div>
         <div className="row wrap" style={{ gap: 8 }}>
           <input className="input" style={{ width: 200 }} placeholder="Name or address" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search projects" />
@@ -565,11 +565,11 @@ function ProjectsTable({ rows, allChains, window, compare, onToggleCompare }: { 
                   </td>
                   {allChains && <td><span className="badge badge-outline" style={{ gap: 5 }}><ChainIcon id={r.chain} size={13} />{NETWORKS[r.chain].label}</span></td>}
                   <td><span className="row wrap" style={{ gap: 4 }}>{r.standards.map((s) => <StandardBadge key={s} name={s} />)}</span></td>
-                  <td className="td-right num">{r.identities.toLocaleString()}</td>
-                  <td className="td-right num">{r.registered.toLocaleString()}{r.identities > 0 && <span className="t3 small"> · {Math.round((r.registered / r.identities) * 100)}%</span>}</td>
-                  <td className="td-right num">{r.attestations.toLocaleString()}{r.attesters > 0 && <span className="t3 small"> · {r.attesters} {r.attesters === 1 ? "attester" : "attesters"}</span>}</td>
-                  <td className="td-right num">{r.ratingAverage === null ? <span className="t3">—</span> : <>{Math.round(r.ratingAverage)}<span className="t3 small"> · {r.ratings}</span></>}</td>
-                  <td className="td-right num">{r.stars || <span className="t3">0</span>}</td>
+                  <td className="td-right num">{r.identities.toLocaleString("en-US")}</td>
+                  <td className="td-right num">{r.registered.toLocaleString("en-US")}{r.identities > 0 && <span className="t3 small"> · {Math.round((r.registered / r.identities) * 100)}%</span>}</td>
+                  <td className="td-right num">{r.attestations.toLocaleString("en-US")}{r.attesters > 0 && <span className="t3 small"> · {fmt(r.attesters)} {r.attesters === 1 ? "attester" : "attesters"}</span>}</td>
+                  <td className="td-right num">{r.ratingAverage === null ? <span className="t3">—</span> : <>{Math.round(r.ratingAverage)}<span className="t3 small"> · {fmt(r.ratings)}</span></>}</td>
+                  <td className="td-right num">{r.stars ? fmt(r.stars) : <span className="t3">0</span>}</td>
                   <td className="small t2">{r.firstSeen ? fmtDay(r.firstSeen) : "—"}</td>
                   <td className="small t2" title={r.lastEvent ? new Date(r.lastEvent * 1000).toUTCString() : ""}>{r.lastEvent ? ago(r.lastEvent) : "—"}</td>
                 </tr>

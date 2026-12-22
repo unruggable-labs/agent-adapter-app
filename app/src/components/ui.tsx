@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { Identity } from "../lib/api";
-import { controlLine, displayName, scanAgentUrl, shortHex, shortTokenId } from "../lib/chain";
+import { controlLine, displayName, fmt, scanAgentUrl, shortHex, shortTokenId } from "../lib/chain";
 
 /** The identity's picture: its NFT image (or agent card image) when it has one, else a mark
  *  derived from the UBID - the same identity renders the same face everywhere, forever. An
@@ -265,12 +265,14 @@ export function Pager({ offset, limit, total, onChange }: { offset: number; limi
   const last = Math.max(0, Math.ceil(total / limit) - 1) * limit;
   const at = Math.min(offset, last);
   return (
-    <span className="row" style={{ gap: 8 }}>
+    <span className="row pager">
       <span className="hint num">
-        {at + 1}-{Math.min(at + limit, total)} of {total}
+        {fmt(at + 1)}-{fmt(Math.min(at + limit, total))} of {fmt(total)}
       </span>
-      <button className="btn btn-sm" disabled={at === 0} onClick={() => onChange(Math.max(0, at - limit))}>Prev</button>
-      <button className="btn btn-sm" disabled={at >= last} onClick={() => onChange(at + limit)}>Next</button>
+      <span className="row">
+        <button className="btn btn-sm" disabled={at === 0} onClick={() => onChange(Math.max(0, at - limit))}>Prev</button>
+        <button className="btn btn-sm" disabled={at >= last} onClick={() => onChange(at + limit)}>Next</button>
+      </span>
     </span>
   );
 }
@@ -278,7 +280,7 @@ export function Pager({ offset, limit, total, onChange }: { offset: number; limi
 export function Stat({ n, label }: { n: ReactNode; label: string }) {
   return (
     <div className="stat">
-      <div className="stat-n">{n}</div>
+      <div className="stat-n">{typeof n === "number" ? fmt(n) : n}</div>
       <div className="stat-l">{label}</div>
     </div>
   );

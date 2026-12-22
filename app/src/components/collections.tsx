@@ -47,7 +47,7 @@ export function CollectionTile({ c }: { c: CollectionRow }) {
       <span className="tile-body">
         <span className="tile-name" title={c.name}>{c.name}</span>
         <span className="row spread tile-meta">
-          <span>{c.identities.toLocaleString()} {c.identities === 1 ? "agent" : "agents"}</span>
+          <span>{c.identities.toLocaleString("en-US")} {c.identities === 1 ? "agent" : "agents"}</span>
           <ChainTag chain={c.chain} bare />
         </span>
       </span>
@@ -73,7 +73,7 @@ export function TokenTile({ id }: { id: Identity }) {
         <TileImage image={id.image} seed={id.ubid} />
         {/* Shown at zero too, with a hollow star: an empty count is an invitation to add the first. */}
         <span className="tile-stars num" role="img" aria-label={plural(stars, "star")} title={plural(stars, "star")}>
-          {stars.toLocaleString()} <span aria-hidden>{stars > 0 ? "★" : "☆"}</span>
+          {stars.toLocaleString("en-US")} <span aria-hidden>{stars > 0 ? "★" : "☆"}</span>
         </span>
       </span>
       <span className="tile-body">
