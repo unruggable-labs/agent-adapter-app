@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { ChainFilter, ChainTag, useChainParam } from "../components/chains";
 import { CollectionTile } from "../components/collections";
-import { EventDate, Addr, ControllerCell, Modal, MultiSelect, Pager, registrationOf, RegistrationMark, Skeleton, SkeletonRows, StandardBadge, StatusBadge, Tip, UbidCell, type Registration } from "../components/ui";
+import { Empty, EventDate, Addr, ControllerCell, Modal, MultiSelect, Pager, registrationOf, RegistrationMark, Skeleton, SkeletonRows, StandardBadge, StatusBadge, Tip, UbidCell, type Registration } from "../components/ui";
 import { api, type IdentitiesQuery } from "../lib/api";
 import { useApp, useLive } from "../lib/app-state";
 import { fmt, IS_HUB, STANDARD_NAMES } from "../lib/chain";
@@ -119,10 +119,10 @@ export function IdentitiesPage() {
             ))}
             {!data && status === "loading" && <SkeletonRows widths={IS_HUB ? [0, 40, 50, 60, 60, 30, 30, 90] : [0, 50, 60, 60, 30, 30, 90]} />}
             {!data && status === "error" && (
-              <tr className="is-static"><td colSpan={IS_HUB ? 8 : 7}><div className="empty">Can't reach the indexer - retrying every few seconds.</div></td></tr>
+              <tr className="is-static"><td colSpan={IS_HUB ? 8 : 7}><Empty kind="offline">Can't reach the indexer - retrying every few seconds.</Empty></td></tr>
             )}
             {data && data.total === 0 && (
-              <tr className="is-static"><td colSpan={IS_HUB ? 8 : 7}><div className="empty">{filtered ? "Nothing matches these filters." : "No identities yet."}</div></td></tr>
+              <tr className="is-static"><td colSpan={IS_HUB ? 8 : 7}><Empty kind={filtered ? "search" : "none"}>{filtered ? "Nothing matches these filters." : "No identities yet."}</Empty></td></tr>
             )}
           </tbody>
         </table>

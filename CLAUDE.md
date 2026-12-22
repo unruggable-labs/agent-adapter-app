@@ -113,6 +113,15 @@ endpoint (`indexer/src/health.ts`) makes a check of each job. A new loop gets a 
 (how late is late, whether the site is broken without it) and a call to `ok(name)` where it
 succeeds. A timer set anywhere else fails `test/health.test.ts` until it has a check.
 
+## Empty states
+
+Anything with nothing to show - a list, a table, a card, a chart, a search with no match, a page
+that couldn't load - uses `<Empty>` (`app/src/components/ui.tsx`): a medium icon above one line,
+centred in the space the content would take. Never a bare line of text. Pick the `kind` that says
+why it is empty: `none` (nothing yet), `search` (a search or filter matched nothing), `offline`
+(couldn't be loaded), `wallet` (needs a wallet connected). A new reason gets a new icon there,
+not a one-off in a page.
+
 ## Open decisions
 
 The product is Adapterscan at adapterscan.com; the repo name is still the old placeholder. The trust-flag

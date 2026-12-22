@@ -277,6 +277,32 @@ export function Pager({ offset, limit, total, onChange }: { offset: number; limi
   );
 }
 
+const EMPTY_ICONS = {
+  /** Nothing here yet: an empty tray. */
+  none: <><path d="M3.5 13.5 6 5.5h12l2.5 8" /><path d="M3.5 13.5v4a1.5 1.5 0 0 0 1.5 1.5h14a1.5 1.5 0 0 0 1.5-1.5v-4h-5a3.5 3.5 0 0 1-7 0h-5Z" /></>,
+  /** A search or filter that matched nothing. */
+  search: <><circle cx="10.5" cy="10.5" r="6" /><path d="m15 15 5 5" /><path d="M8.5 10.5h4" /></>,
+  /** Couldn't be loaded. */
+  offline: <><path d="M7 18.5h10a4 4 0 0 0 1.2-7.8A6 6 0 0 0 8.3 7.6" /><path d="M5.6 9.9A4.5 4.5 0 0 0 7 18.5" /><path d="m4 4 16 16" /></>,
+  /** Needs a wallet connected. */
+  wallet: <><path d="M4 7.5A2.5 2.5 0 0 1 6.5 5H17a2 2 0 0 1 2 2v1" /><path d="M4 7.5V17a2.5 2.5 0 0 0 2.5 2.5H18a2 2 0 0 0 2-2V10a2 2 0 0 0-2-2H6.5A2.5 2.5 0 0 1 4 7.5Z" /><path d="M16 13.75h.01" /></>,
+} as const;
+
+/**
+ * The one empty state: an icon above a line, in the middle of the space the content would take.
+ * Every list, table, card or chart with nothing to show uses this - never a bare line of text.
+ * `kind` says why it is empty: `none` (nothing yet), `search` (a search or filter matched
+ * nothing), `offline` (it couldn't be loaded), `wallet` (a wallet has to be connected first).
+ */
+export function Empty({ kind = "none", children, height }: { kind?: keyof typeof EMPTY_ICONS; children: ReactNode; height?: number }) {
+  return (
+    <div className="empty" style={height ? { minHeight: height } : undefined}>
+      <svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{EMPTY_ICONS[kind]}</svg>
+      <span>{children}</span>
+    </div>
+  );
+}
+
 export function Stat({ n, label }: { n: ReactNode; label: string }) {
   return (
     <div className="stat">

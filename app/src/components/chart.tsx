@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Empty } from "./ui";
 
 /**
  * A line chart drawn to one scale, in the app's own tokens. Each series is a run of points on the
@@ -70,7 +71,7 @@ export function LineChart({ series, height = 280, emptyText = "Nothing in this w
   // The measured wrapper is always rendered, empty state included, so the width is known by the
   // time the first data arrives.
   if (n === 0 || max === 0) {
-    return <div className="chart" style={{ height }} ref={box}><div className="chart-empty" style={{ height }}>{emptyText}</div></div>;
+    return <div className="chart" style={{ height }} ref={box}><Empty height={height}>{emptyText}</Empty></div>;
   }
 
   return (

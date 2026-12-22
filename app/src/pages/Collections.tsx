@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { ChainFilter, useChainParam } from "../components/chains";
 import { CollectionTile } from "../components/collections";
-import { Pager } from "../components/ui";
+import { Empty, Pager } from "../components/ui";
 import { api } from "../lib/api";
 import { useLive } from "../lib/app-state";
 import { IS_HUB } from "../lib/chain";
@@ -61,9 +61,9 @@ export function CollectionsPage() {
       </div>
 
       {data && data.total === 0 ? (
-        <div className="card"><div className="empty">{q ? "No collection matches that." : "No collections yet."}</div></div>
+        <div className="card"><Empty kind={q ? "search" : "none"}>{q ? "No collection matches that." : "No collections yet."}</Empty></div>
       ) : !data && status === "error" ? (
-        <div className="card"><div className="empty">Can't reach the indexer - retrying every few seconds.</div></div>
+        <div className="card"><Empty kind="offline">Can't reach the indexer - retrying every few seconds.</Empty></div>
       ) : (
         <div className="tile-grid">
           {data ? data.items.map((c) => <CollectionTile key={`${c.chain}:${c.address}`} c={c} />) : Array.from({ length: 12 }, (_, i) => <div key={i} className="tile is-loading" />)}

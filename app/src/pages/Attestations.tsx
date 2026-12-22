@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { EventDate, Addr, Badge, ControllerCell, Modal, MultiSelect, Pager, registrationOf, SkeletonRows, Spinner, StandardBadge, Tip, TYPE_HUE, TypeBadge, UbidCell } from "../components/ui";
+import { Empty, EventDate, Addr, Badge, ControllerCell, Modal, MultiSelect, Pager, registrationOf, SkeletonRows, Spinner, StandardBadge, Tip, TYPE_HUE, TypeBadge, UbidCell } from "../components/ui";
 import type { Hex } from "viem";
 import { adapterOf, api, type AttestationRow } from "../lib/api";
 import { ChainFilter, ChainTag, useChainParam } from "../components/chains";
@@ -116,10 +116,10 @@ export function AttestationsPage() {
             })}
             {loading && <SkeletonRows widths={IS_HUB ? [0, 40, 40, 50, 60, 55, 70, 35, 30, 20] : [0, 40, 50, 60, 55, 70, 35, 30, 20]} />}
             {!data && status === "error" && (
-              <tr className="is-static"><td colSpan={IS_HUB ? 10 : 9}><div className="empty">Can't reach the indexer - retrying every few seconds.</div></td></tr>
+              <tr className="is-static"><td colSpan={IS_HUB ? 10 : 9}><Empty kind="offline">Can't reach the indexer - retrying every few seconds.</Empty></td></tr>
             )}
             {data && total === 0 && (
-              <tr className="is-static"><td colSpan={IS_HUB ? 10 : 9}><div className="empty">{active ? "Nothing matches these filters." : "No attestations yet."}</div></td></tr>
+              <tr className="is-static"><td colSpan={IS_HUB ? 10 : 9}><Empty kind={active ? "search" : "none"}>{active ? "Nothing matches these filters." : "No attestations yet."}</Empty></td></tr>
             )}
           </tbody>
         </table>

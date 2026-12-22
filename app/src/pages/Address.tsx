@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { isAddress } from "viem";
-import { EventDate, Ubid, Badge, ControllerCell, Pager, registrationOf, Section, StandardBadge, Spinner, Stat, StatusBadge, Tip, TypeBadge, UbidCell } from "../components/ui";
+import { Empty, EventDate, Ubid, Badge, ControllerCell, Pager, registrationOf, Section, StandardBadge, Spinner, Stat, StatusBadge, Tip, TypeBadge, UbidCell } from "../components/ui";
 import { api, type Identity } from "../lib/api";
 import { useApp, useLive } from "../lib/app-state";
 import { usePageParam } from "../lib/url";
@@ -97,7 +97,7 @@ export function AddressPage({ address }: { address: string }) {
         <Stat n={saidTotal ?? "…"} label={pluralise(saidTotal ?? 0, "statement") + " made"} />
       </div>
 
-      {!data && status === "error" && <div className="empty">Can't reach the indexer - retrying every few seconds.</div>}
+      {!data && status === "error" && <Empty kind="offline">Can't reach the indexer - retrying every few seconds.</Empty>}
 
       <div className="stack">
         <Section label="Agent">
@@ -128,7 +128,7 @@ export function AddressPage({ address }: { address: string }) {
 
         <Section label={`Holds or controls · ${fmt(holdsTotal)} ${holdsTotal === 1 ? "identity" : "identities"}`}>
           {loading || !holds ? <Spinner /> : holdsTotal === 0 ? (
-            <p className="t2 small" style={{ margin: 0 }}>No tokens or contracts this address currently controls have agent identities.</p>
+            <Empty height={160}>No tokens or contracts this address currently controls have agent identities.</Empty>
           ) : (
             <IdentityTable rows={holds.map((id) => ({ id, note: id.standard <= 4 ? "holds the token" : "owner" }))} />
           )}

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { ChainTag } from "../components/chains";
 import { bindPath, TileImage, TokenTile, UnboundTile } from "../components/collections";
-import { Badge, Pager, ProfileSkeleton, Stat } from "../components/ui";
+import { Badge, Empty, Pager, ProfileSkeleton, Stat } from "../components/ui";
 import { api, NotFound } from "../lib/api";
 import { useApp, useLive } from "../lib/app-state";
 import { explorerAddressUrl, explorerName, STANDARD_NAMES } from "../lib/chain";
@@ -142,21 +142,16 @@ export function CollectionPage({ chain, address }: { chain: string; address: str
         <p className="hint" style={{ margin: "0 0 12px" }}>Still reading this collection's tokens - {listing.tokens.toLocaleString("en-US")} so far.</p>
       )}
       {needsWallet ? (
-        <div className="empty-icon">
-          <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <path d="M4 7.5A2.5 2.5 0 0 1 6.5 5H17a2 2 0 0 1 2 2v1" /><path d="M4 7.5V17a2.5 2.5 0 0 0 2.5 2.5H18a2 2 0 0 0 2-2V10a2 2 0 0 0-2-2H6.5A2.5 2.5 0 0 1 4 7.5Z" /><path d="M16 13.75h.01" />
-          </svg>
-          <span>Connect a wallet to see the tokens you hold here.</span>
-        </div>
+        <Empty kind="wallet" height={260}>Connect a wallet to see the tokens you hold here.</Empty>
       )
-        : !tokens && tokensStatus === "error" ? <div className="empty">Can't load this collection's {view === "agents" ? "agents" : "tokens"}. Retrying automatically.</div>
+        : !tokens && tokensStatus === "error" ? <Empty kind="offline" height={260}>Can't load this collection's {view === "agents" ? "agents" : "tokens"}. Retrying automatically.</Empty>
         : tokens?.total === 0 ? (
-          <div className="empty">
+          <Empty kind={q ? "search" : "none"} height={260}>
             {q ? `No ${view === "agents" ? "agents" : "tokens"} match this search.`
               : view === "mine" ? "This wallet holds no tokens from this collection."
               : view === "all" ? "No tokens read yet."
               : "No agents in this collection yet."}
-          </div>
+          </Empty>
         ) : (
           <div className="tile-grid">
             {view === "agents"

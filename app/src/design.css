@@ -203,7 +203,6 @@ input, textarea, select { font: inherit; color: inherit; }
 .card-table { padding: 2px 0; }
 .card-table .table th:first-child, .card-table .table td:first-child { padding-left: 18px; }
 .card-table .table th:last-child, .card-table .table td:last-child { padding-right: 18px; }
-.card-table .empty { padding: 24px 18px; }
 
 .table { width: 100%; border-collapse: collapse; }
 .table th {
@@ -609,12 +608,14 @@ input, textarea, select { font: inherit; color: inherit; }
 .fade-in { animation: fade 0.15s ease-out; }
 @keyframes fade { from { opacity: 0; transform: translateY(2px); } to { opacity: 1; } }
 
-.empty { color: var(--text-3); font-size: 12.5px; padding: 24px 0; text-align: center; }
-/* An empty state with its icon above the line, in the middle of the space the list would take. */
-.empty-icon {
-  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
-  min-height: 260px; color: var(--text-3); font-size: 12.5px; text-align: center;
+/* The one empty state (ui.tsx Empty): an icon above a line, in the middle of the space the content would take. */
+.empty {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px;
+  min-height: 240px; padding: 24px 18px; color: var(--text-3); font-size: 13px; text-align: center;
 }
+.empty svg { opacity: 0.75; }
+/* A chart still loading: its placeholder, centred in the chart's height. */
+.chart-empty { display: flex; align-items: center; justify-content: center; }
 
 .skel {
   display: inline-block; height: 9px; vertical-align: middle;
@@ -809,7 +810,6 @@ input, textarea, select { font: inherit; color: inherit; }
 .chart-grid { stroke: var(--border); stroke-width: 1; }
 .chart-cursor { stroke: var(--border-strong); stroke-width: 1; stroke-dasharray: 3 3; }
 .chart-label { fill: var(--text-3); font-size: 11px; font-family: var(--font); font-variant-numeric: tabular-nums; }
-.chart-empty { display: flex; align-items: center; justify-content: center; color: var(--text-3); font-size: 12.5px; }
 .chart-tip {
   position: absolute; top: 8px; max-width: calc(100% - 16px); box-sizing: border-box; pointer-events: none; z-index: 2;
   background: var(--surface-1); border: 1px solid var(--border-strong); border-radius: var(--r-md);
@@ -888,7 +888,6 @@ input, textarea, select { font: inherit; color: inherit; }
   .how-page .card { padding: 16px; }
   .card-table .table th:first-child, .card-table .table td:first-child { padding-left: 14px; }
   .card-table .table th:last-child, .card-table .table td:last-child { padding-right: 14px; }
-  .card-table .empty { padding: 24px 14px; }
 
   /* Wide tables scroll sideways; the first column stays put so a row keeps its name. */
   .card .table th:first-child, .card .table td:first-child {

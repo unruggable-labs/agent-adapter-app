@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { Hex } from "viem";
-import { EventDate, Ubid, Addr, AgentIds, Avatar, Badge, Callout, ProfileSkeleton, Section, Spinner, StandardBadge, Stat, StatusBadge, Tip, liveAgentId, supersededAgentIds } from "../components/ui";
+import { Empty, EventDate, Ubid, Addr, AgentIds, Avatar, Badge, Callout, ProfileSkeleton, Section, Spinner, StandardBadge, Stat, StatusBadge, Tip, liveAgentId, supersededAgentIds } from "../components/ui";
 import { adapterOf, api, NotFound, type HistoryEntry, type Identity } from "../lib/api";
 import { ChainTag } from "../components/chains";
 import { collectionPath } from "../components/collections";
@@ -371,7 +371,7 @@ function HistoryPanel({ id }: { id: Identity }) {
         Every on-chain event that touched this identity, newest first.
       </p>
       {rows.length === 0 ? (
-        <div className="empty">Nothing has touched this identity yet.</div>
+        <Empty>Nothing has touched this identity yet.</Empty>
       ) : (
         <div className="table-scroll">
           <table className="table">

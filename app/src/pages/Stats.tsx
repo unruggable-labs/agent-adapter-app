@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { ChartLegend, LineChart, type ChartSeries } from "../components/chart";
 import { ChainIcon } from "../components/chains";
-import { EventDate, MultiSelect, Pager, Skeleton, StandardBadge, Tip } from "../components/ui";
+import { Empty, EventDate, MultiSelect, Pager, Skeleton, StandardBadge, Tip } from "../components/ui";
 import { statsApi, type ProjectRow, type StatsBucket, type StatsOverview, type StatsSeries } from "../lib/api";
 import { fmt, statsSourceFor, explorerOriginFor, NETWORKS, STANDARD_NAMES, type NetworkId } from "../lib/chain";
 import { usePageParam } from "../lib/url";
@@ -575,8 +575,8 @@ function ProjectsTable({ rows, allChains, window, compare, onToggleCompare }: { 
                 </tr>
               );
             })}
-            {!rows && <tr className="is-static"><td colSpan={allChains ? 11 : 10}><div className="empty">Loading…</div></td></tr>}
-            {rows && shown.length === 0 && <tr className="is-static"><td colSpan={allChains ? 11 : 10}><div className="empty">{rows.length === 0 ? "No projects yet." : "Nothing matches these filters."}</div></td></tr>}
+            {!rows && <tr className="is-static"><td colSpan={allChains ? 11 : 10}><div className="hint" style={{ padding: "24px 0", textAlign: "center" }}>Loading…</div></td></tr>}
+            {rows && shown.length === 0 && <tr className="is-static"><td colSpan={allChains ? 11 : 10}><Empty kind={rows.length === 0 ? "none" : "search"}>{rows.length === 0 ? "No projects yet." : "Nothing matches these filters."}</Empty></td></tr>}
           </tbody>
         </table>
       </div>
