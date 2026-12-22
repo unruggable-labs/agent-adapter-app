@@ -614,6 +614,9 @@ input, textarea, select { font: inherit; color: inherit; }
   min-height: 240px; padding: 24px 18px; color: var(--text-3); font-size: 13px; text-align: center;
 }
 .empty svg { opacity: 0.75; }
+/* One that stands on the page itself: the page is as tall as the window and it takes what is left. */
+.page:has(> .empty-fill) { min-height: 100%; box-sizing: border-box; display: flex; flex-direction: column; padding-bottom: 28px; }
+.empty-fill { flex: 1; }
 /* A chart still loading: its placeholder, centred in the chart's height. */
 .chart-empty { display: flex; align-items: center; justify-content: center; }
 

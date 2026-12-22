@@ -293,10 +293,12 @@ const EMPTY_ICONS = {
  * Every list, table, card or chart with nothing to show uses this - never a bare line of text.
  * `kind` says why it is empty: `none` (nothing yet), `search` (a search or filter matched
  * nothing), `offline` (it couldn't be loaded), `wallet` (a wallet has to be connected first).
+ * `fill` is for one that stands on the page itself, not in a card: it takes the rest of the
+ * window, so the line sits in the middle of the space under the page's controls.
  */
-export function Empty({ kind = "none", children, height }: { kind?: keyof typeof EMPTY_ICONS; children: ReactNode; height?: number }) {
+export function Empty({ kind = "none", children, height, fill }: { kind?: keyof typeof EMPTY_ICONS; children: ReactNode; height?: number; fill?: boolean }) {
   return (
-    <div className="empty" style={height ? { minHeight: height } : undefined}>
+    <div className={fill ? "empty empty-fill" : "empty"} style={height ? { minHeight: height } : undefined}>
       <svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{EMPTY_ICONS[kind]}</svg>
       <span>{children}</span>
     </div>

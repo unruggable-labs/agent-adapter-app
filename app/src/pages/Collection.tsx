@@ -142,11 +142,11 @@ export function CollectionPage({ chain, address }: { chain: string; address: str
         <p className="hint" style={{ margin: "0 0 12px" }}>Still reading this collection's tokens - {listing.tokens.toLocaleString("en-US")} so far.</p>
       )}
       {needsWallet ? (
-        <Empty kind="wallet" height={260}>Connect a wallet to see the tokens you hold here.</Empty>
+        <Empty kind="wallet" fill>Connect a wallet to see the tokens you hold here.</Empty>
       )
-        : !tokens && tokensStatus === "error" ? <Empty kind="offline" height={260}>Can't load this collection's {view === "agents" ? "agents" : "tokens"}. Retrying automatically.</Empty>
+        : !tokens && tokensStatus === "error" ? <Empty kind="offline" fill>Can't load this collection's {view === "agents" ? "agents" : "tokens"}. Retrying automatically.</Empty>
         : tokens?.total === 0 ? (
-          <Empty kind={q ? "search" : "none"} height={260}>
+          <Empty kind={q ? "search" : "none"} fill>
             {q ? `No ${view === "agents" ? "agents" : "tokens"} match this search.`
               : view === "mine" ? "This wallet holds no tokens from this collection."
               : view === "all" ? "No tokens read yet."
