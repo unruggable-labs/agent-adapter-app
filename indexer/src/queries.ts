@@ -207,7 +207,10 @@ export { registrationOf };
 
 /** A page of identities, newest first. Filters: standard (names, comma-separated), registration
  *  (registered, counterfactual, unclaimed, comma-separated), bound, tokenId, q. `sort=stars` puts
- *  the most starred first, `sort=tokenId` the lowest token id, `sort=name` by name; ties stay newest first. */
+ *  the most starred first, `sort=rating` the best rated (more raters first among the same average,
+ *  the unrated last), `sort=tokenId` the lowest token id, `sort=name` by name, `sort=created` by
+ *  when it was made. `dir=asc|desc` turns stars, rating, name and created round (the unrated stay
+ *  last); ties stay newest first. */
 export function listIdentities(chains: ChainScope[], p: URLSearchParams): Page<ChainIdentityView> {
   const { limit, offset } = paging(p);
   const standards = names(p, "standard");
@@ -224,6 +227,13 @@ export function listIdentities(chains: ChainScope[], p: URLSearchParams): Page<C
   const from = p.has("from") ? Number(p.get("from")) : null;
   const to = p.has("to") ? Number(p.get("to")) : null;
   const sort = p.get("sort");
+  // The way each order runs when `dir` doesn't say: a name from A, everything else from the most or the newest.
+  const asc = p.get("dir") === "asc" || (sort === "name" && p.get("dir") !== "desc");
+  const oldest = asc && (sort === null || sort === "created");
+  // An unrated identity is last whichever way the rated ones run.
+  const byRating = (a: { rating: number | null; raters: number }, b: { rating: number | null; raters: number }) =>
+    a.rating === null || b.rating === null ? Number(a.rating === null) - Number(b.rating === null)
+    : asc ? a.rating - b.rating || a.raters - b.raters : b.rating - a.rating || b.raters - a.raters;
 
   // Asked of the table where every chain keeps one (readmodel.ts): the UBIDs on this page, from
   // an index, and how many match - not every identity copied, filtered and sorted to find them.
@@ -233,7 +243,7 @@ export function listIdentities(chains: ChainScope[], p: URLSearchParams): Page<C
   if (chains.every((c) => c.readModel)) {
     for (const c of chains) c.readModel!.flush();
     if (chains.every((c) => c.readModel!.usable)) {
-      const order: IdentityOrder = sort === "stars" ? "stars" : sort === "tokenId" ? "tokenId" : "newest";
+      const order: IdentityOrder = sort === "stars" ? (asc ? "starsAsc" : "stars") : sort === "rating" ? (asc ? "ratingAsc" : "rating") : sort === "tokenId" ? "tokenId" : oldest ? "oldest" : "newest";
       const filter = {
         standards: standards ? Object.entries(STANDARD_NAMES).filter(([, name]) => standards.has(name)).map(([n]) => Number(n)) : undefined,
         registrations: registrations ? [...registrations] : undefined,
@@ -257,10 +267,13 @@ export function listIdentities(chains: ChainScope[], p: URLSearchParams): Page<C
       });
       // Each chain's rows come in order. Across chains they go by block time, as `interleave`
       // has them, with a chain's own order (and the chains' order) settling a tie.
-      found.sort((a, b) =>
-        (order === "stars" ? b.r.stars - a.r.stars : order === "tokenId" ? (a.r.token < b.r.token ? -1 : a.r.token > b.r.token ? 1 : 0) : 0)
+      // Oldest first is newest first read backwards, ties and all, as the store's list is below.
+      found.sort((a, b) => oldest ? (several ? a.r.time - b.r.time : 0) || b.ci - a.ci || a.i - b.i :
+        (order === "stars" ? b.r.stars - a.r.stars : order === "starsAsc" ? a.r.stars - b.r.stars
+          : order === "rating" || order === "ratingAsc" ? byRating(a.r, b.r)
+          : order === "tokenId" ? (a.r.token < b.r.token ? -1 : a.r.token > b.r.token ? 1 : 0) : 0)
         || (several ? b.r.time - a.r.time : 0) || a.ci - b.ci || a.i - b.i);
-      if (byNameOrder) found.sort((a, b) => byName(a.r.name, b.r.name)); // stable: the order above settles a tie
+      if (byNameOrder) found.sort((a, b) => (asc ? byName(a.r.name, b.r.name) : byName(b.r.name, a.r.name))); // stable: the order above settles a tie
       const items = (several || byNameOrder ? found.slice(offset, offset + limit) : found).flatMap(({ c, r }) => {
         const id = c.store.identity(r.ubid);
         return id ? [viewOf(c, id)] : [];
@@ -292,15 +305,19 @@ export function listIdentities(chains: ChainScope[], p: URLSearchParams): Page<C
     },
     (i) => i.created,
   );
-  if (sort === "stars") {
+  if (oldest) rows.reverse();
+  else if (sort === "stars") {
     const stars = new Map(chains.map((c) => [c, folded(c).starCounts()]));
     const of = (r: (typeof rows)[number]) => stars.get(r.c)!.get(r.row.ubid) ?? 0;
-    rows.sort((a, b) => of(b) - of(a)); // stable: equal counts keep newest first
+    rows.sort((a, b) => (asc ? of(a) - of(b) : of(b) - of(a))); // stable: equal counts keep newest first
+  } else if (sort === "rating") {
+    const rated = new Map(rows.map((r) => { const rep = r.c.store.reputation(r.row.ubid); return [r.row, { rating: rep.ratingAverage, raters: rep.ratings.length }]; }));
+    rows.sort((a, b) => byRating(rated.get(a.row)!, rated.get(b.row)!));
   } else if (sort === "tokenId") {
     rows.sort((a, b) => (a.row.tokenId < b.row.tokenId ? -1 : a.row.tokenId > b.row.tokenId ? 1 : 0));
   } else if (sort === "name") {
     const named = new Map(rows.map((r) => [r.row, nameOf(r.c.views, r.row)]));
-    rows.sort((a, b) => byName(named.get(a.row)!, named.get(b.row)!));
+    rows.sort((a, b) => (asc ? byName(named.get(a.row)!, named.get(b.row)!) : byName(named.get(b.row)!, named.get(a.row)!)));
   }
   return { items: rows.slice(offset, offset + limit).map(({ c, row }) => viewOf(c, row)), total: rows.length, offset, limit };
 }
@@ -418,7 +435,7 @@ export function attestationView(chains: ChainScope[], id: Hex) {
   };
 }
 
-/** A page of statements, newest first. Filters: type (names), standard (of the identity; hides unresolved), attester, ubid. */
+/** A page of statements, newest first, or oldest first with `dir=asc`. Filters: type (names), standard (of the identity; hides unresolved), attester, ubid. */
 export function listAttestations(chains: ChainScope[], p: URLSearchParams) {
   const { limit, offset } = paging(p);
   const types = names(p, "type");
@@ -428,6 +445,7 @@ export function listAttestations(chains: ChainScope[], p: URLSearchParams) {
   const resolution = p.get("resolution") as "resolved" | "unresolved" | null;
   const from = p.has("from") ? Number(p.get("from")) : null;
   const to = p.has("to") ? Number(p.get("to")) : null;
+  const oldest = p.get("dir") === "asc";
 
   // From the table where every chain keeps one, as the identities are (readmodel.ts). A date
   // range over statements about UBIDs nobody has registered goes by the first statement about each.
@@ -441,11 +459,12 @@ export function listAttestations(chains: ChainScope[], p: URLSearchParams) {
       let total = 0;
       const found: { c: ChainScope; ci: number; i: number; id: Hex; time: number }[] = [];
       chains.forEach((c, ci) => {
-        const got = several ? c.readModel!.statements(filter, offset + limit) : c.readModel!.statements(filter, limit, offset);
+        const got = several ? c.readModel!.statements(filter, offset + limit, 0, oldest) : c.readModel!.statements(filter, limit, offset, oldest);
         total += got.total;
         got.refs.forEach((r, i) => found.push({ c, ci, i, id: r.attestationId, time: r.time }));
       });
-      if (several) found.sort((a, b) => b.time - a.time || a.ci - b.ci || a.i - b.i);
+      // Oldest first is newest first read backwards, ties and all.
+      if (several) found.sort((a, b) => (oldest ? a.time - b.time || b.ci - a.ci : b.time - a.time || a.ci - b.ci) || a.i - b.i);
       const items = (several ? found.slice(offset, offset + limit) : found).flatMap(({ c, id }) => {
         const a = c.store.attestation(id);
         return a ? [attestationRow(c, a)] : [];
@@ -483,6 +502,7 @@ export function listAttestations(chains: ChainScope[], p: URLSearchParams) {
     },
     (a) => a.order,
   );
+  if (oldest) rows.reverse();
   return { items: rows.slice(offset, offset + limit).map(({ c, row }) => attestationRow(c, row)), total: rows.length, offset, limit };
 }
 

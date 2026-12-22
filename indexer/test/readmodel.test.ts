@@ -88,6 +88,9 @@ function chain(slug: string, chainId: bigint, seed: number, file = ":memory:") {
 const QUERIES = [
   "", "limit=5", "limit=5&offset=5", "limit=7&offset=30", "limit=200",
   "sort=stars", "sort=stars&limit=6&offset=4", "sort=tokenId", "sort=tokenId&limit=4&offset=9",
+  // A column's header, clicked: either way round, on any page, under any filter.
+  "sort=stars&dir=asc", "sort=stars&dir=asc&limit=6&offset=4", "sort=rating", "sort=rating&dir=asc", "sort=rating&limit=5&offset=3", "sort=rating&dir=asc&standard=ERC721",
+  "sort=created", "sort=created&dir=asc", "dir=asc&limit=7&offset=30", "sort=created&dir=asc&registration=registered", "sort=name", "sort=name&dir=desc", "sort=name&dir=desc&limit=4&offset=2", `bound=${PUNKS}&sort=rating`,
   "standard=ERC721", "standard=ACCOUNT", "standard=ERC721,ACCOUNT", "standard=NOPE",
   "registration=registered", "registration=counterfactual", "registration=unclaimed", "registration=claimed", "registration=registered,claimed",
   `bound=${PUNKS}`, `bound=${PUNKS}&sort=stars`, `bound=${PUNKS}&sort=tokenId&limit=3`, `bound=${KITTIES}&registration=registered`,
@@ -115,6 +118,7 @@ function same(scopes: ChainScope[], plains: ChainScope[]) {
 
 const STATEMENT_QUERIES = [
   "", "limit=5", "limit=5&offset=5", "limit=9&offset=40", "limit=200",
+  "dir=asc", "dir=asc&limit=5&offset=5", "dir=asc&type=RATING", `dir=asc&attester=${WHALE}`,
   "type=STAR", "type=RATING", "type=STAR,RATING", "type=NOPE", "standard=ERC721", "standard=ACCOUNT",
   `attester=${WHALE}`, `attester=${WHALE}&type=RATING&limit=3&offset=1`, `attester=${address(0xd0)}`, `attester=${address(0x99)}`,
   "resolution=resolved", "resolution=unresolved", "resolution=unresolved&type=STAR",
@@ -476,6 +480,28 @@ describe("the identities table", () => {
     kept.forEach((id, i) => a.store.apply({ blockNumber: BigInt(10 + i), logIndex: 0, eventName: "CounterfactualAgentRegistered", args: { ubid: id.ubid, boundAddress: id.boundAddress, tokenId: id.tokenId, standard: id.standard, emitter: address(0xee), agentURI: null, metadata: [] } } as LogEvent));
     expect(listIdentities([a.scope], new URLSearchParams("")).total).toBe(3);
     expect(rows()).toBe(3);
+  });
+
+  it("orders by rating either way round with the unrated last, and gains the rating columns where a table had none", () => {
+    const a = chain("alpha", 1n, 1);
+    const ratings = (q: string, scope = a.scope) => listIdentities([scope], new URLSearchParams(`${q}&limit=200`)).items.map((i) => i.reputation.ratingAverage);
+    for (const scope of [a.scope, a.plain]) {
+      const best = ratings("sort=rating", scope), worst = ratings("sort=rating&dir=asc", scope);
+      const rated = best.filter((r) => r !== null) as number[];
+      expect(rated.length).toBeGreaterThan(3);
+      expect(rated).toEqual([...rated].sort((x, y) => y - x));
+      expect(best.slice(rated.length).every((r) => r === null)).toBe(true);
+      expect(worst.slice(0, rated.length)).toEqual([...rated].sort((x, y) => x - y));
+      expect(worst.slice(rated.length).every((r) => r === null)).toBe(true);
+    }
+    // A table from before the columns: they are added where it stands and filled, and nothing is built again.
+    const before = a.db.prepare("SELECT ubid, rating, raters FROM rm_identities ORDER BY ubid").all();
+    a.db.exec("DROP INDEX IF EXISTS rm_identities_rating; ALTER TABLE rm_identities DROP COLUMN rating; ALTER TABLE rm_identities DROP COLUMN raters;");
+    const lines: string[] = [];
+    new ReadModel(a.db, a.store, (id) => a.views.holder(id), a.scope.timeOf, a.views, () => `${a.stamp.events}`, (l) => lines.push(l)).ready();
+    expect(lines).toEqual([]);
+    expect(a.db.prepare("SELECT ubid, rating, raters FROM rm_identities ORDER BY ubid").all()).toEqual(before);
+    expect(before.filter((r) => (r as { rating: number | null }).rating !== null).length).toBeGreaterThan(3);
   });
 
   it("finds and rewrites a row that differs from the store, and says so", () => {

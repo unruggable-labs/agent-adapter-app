@@ -4,6 +4,7 @@ import type { AdvisoryStore, HolderFact } from "./advisories.js";
 import { encode } from "./codec.js";
 import { epoch } from "./statements.js";
 import type { AttestationRecord, IdentityState, OrderKey, ProjectionStore } from "./projection.js";
+import { AttestationType } from "./ubid.js";
 
 /**
  * The identities as a table, so a list can be asked for instead of worked out.
@@ -56,7 +57,8 @@ export interface IdentityFilter {
   agentPrefix?: string;
 }
 
-export type IdentityOrder = "newest" | "stars" | "tokenId" | "oldest";
+/** `stars` and `rating` are most first; their `Asc` least first. An unrated identity is last either way. */
+export type IdentityOrder = "newest" | "oldest" | "stars" | "starsAsc" | "tokenId" | "rating" | "ratingAsc";
 
 export interface IdentityRef {
   ubid: Hex;
@@ -67,6 +69,9 @@ export interface IdentityRef {
   token: string;
   /** What a list calls it. */
   name: string;
+  /** The average of its live ratings, and how many there are. */
+  rating: number | null;
+  raters: number;
 }
 
 interface Row {
@@ -92,9 +97,12 @@ interface Row {
   name: string;
   /** When a counterfactual registration was first applied to it, or null if none was. */
   claimed_time: number | null;
+  /** The average of each rater's latest live rating, as a profile shows it, or null with none; and how many raters. */
+  rating: number | null;
+  raters: number;
 }
 
-const COLUMNS = ["ubid", "created_block", "created_index", "created_time", "standard", "registration", "claimed", "bound", "token_id", "holder", "wallet", "stars", "text", "agent_ids", "state", "name", "claimed_time"] as const;
+const COLUMNS = ["ubid", "created_block", "created_index", "created_time", "standard", "registration", "claimed", "bound", "token_id", "holder", "wallet", "stars", "text", "agent_ids", "state", "name", "claimed_time", "rating", "raters"] as const;
 const tokenKey = (id: bigint) => id.toString(16).padStart(64, "0");
 
 /** What lists filter and order by. Every one ends newest first, the order within any filter. */
@@ -273,12 +281,13 @@ export class Tables {
       } else add("instr(text, ?) > 0", q);
     }
     const cond = where.length ? `WHERE ${where.join(" AND ")}` : "";
-    const by = order === "stars" ? "stars DESC, " : order === "tokenId" ? "token_id ASC, " : "";
+    const by = order === "stars" ? "stars DESC, " : order === "starsAsc" ? "stars ASC, " : order === "tokenId" ? "token_id ASC, "
+      : order === "rating" ? "rating IS NULL, rating DESC, raters DESC, " : order === "ratingAsc" ? "rating IS NULL, rating ASC, raters ASC, " : "";
     const newest = order === "oldest" ? "created_block ASC, created_index ASC" : "created_block DESC, created_index DESC";
     // Unfiltered, the count is the registry's size: no need to walk the table for it.
     const total = where.length ? (this.db.prepare(`SELECT COUNT(*) AS n FROM rm_identities ${cond}`).get(...args) as { n: number }).n : this.identityTotal();
-    const rows = this.db.prepare(`SELECT ubid, created_time, stars, token_id, name FROM rm_identities ${cond} ORDER BY ${by}${newest} LIMIT ? OFFSET ?`).all(...args, take, skip) as { ubid: Hex; created_time: number; stars: number; token_id: string; name: string }[];
-    return { refs: rows.map((r) => ({ ubid: r.ubid, time: r.created_time, stars: r.stars, token: r.token_id, name: r.name })), total };
+    const rows = this.db.prepare(`SELECT ubid, created_time, stars, token_id, name, rating, raters FROM rm_identities ${cond} ORDER BY ${by}${newest} LIMIT ? OFFSET ?`).all(...args, take, skip) as { ubid: Hex; created_time: number; stars: number; token_id: string; name: string; rating: number | null; raters: number }[];
+    return { refs: rows.map((r) => ({ ubid: r.ubid, time: r.created_time, stars: r.stars, token: r.token_id, name: r.name, rating: r.rating, raters: r.raters })), total };
   }
 
   /**
@@ -384,8 +393,8 @@ export class Tables {
     return this.select(filter, "newest", 0).total;
   }
 
-  /** The ids of `take` statements that match, newest first, after the first `skip`, and how many match in all. */
-  statements(filter: StatementFilter, take: number, skip = 0): { refs: StatementRef[]; total: number } {
+  /** The ids of `take` statements that match, newest first (or `oldest` first), after the first `skip`, and how many match in all. */
+  statements(filter: StatementFilter, take: number, skip = 0, oldest = false): { refs: StatementRef[]; total: number } {
     this.flush();
     const where: string[] = [];
     const args: (string | number)[] = [];
@@ -406,7 +415,7 @@ export class Tables {
     if (filter.to != null && !Number.isNaN(filter.to)) add(`${when} < ?`, filter.to);
     const cond = where.length ? `WHERE ${where.join(" AND ")}` : "";
     const total = where.length ? (this.db.prepare(`SELECT COUNT(*) AS n FROM rm_attestations ${cond}`).get(...args) as { n: number }).n : this.statementTotal();
-    const rows = take > 0 ? this.db.prepare(`SELECT attestation_id, time FROM rm_attestations ${cond} ORDER BY block DESC, log_index DESC LIMIT ? OFFSET ?`).all(...args, take, skip) as { attestation_id: Hex; time: number }[] : [];
+    const rows = take > 0 ? this.db.prepare(`SELECT attestation_id, time FROM rm_attestations ${cond} ORDER BY ${oldest ? "block ASC, log_index ASC" : "block DESC, log_index DESC"} LIMIT ? OFFSET ?`).all(...args, take, skip) as { attestation_id: Hex; time: number }[] : [];
     return { refs: rows.map((r) => ({ attestationId: r.attestation_id, time: r.time })), total };
   }
 }
@@ -450,7 +459,8 @@ export class ReadModel extends Tables {
       CREATE TABLE IF NOT EXISTS rm_identities (
         ubid TEXT PRIMARY KEY, created_block INTEGER NOT NULL, created_index INTEGER NOT NULL, created_time INTEGER,
         standard INTEGER NOT NULL, registration TEXT NOT NULL, claimed INTEGER NOT NULL, bound TEXT NOT NULL, token_id TEXT NOT NULL,
-        holder TEXT, wallet TEXT, stars INTEGER NOT NULL, text TEXT NOT NULL, agent_ids TEXT NOT NULL, state TEXT NOT NULL, name TEXT NOT NULL, claimed_time INTEGER
+        holder TEXT, wallet TEXT, stars INTEGER NOT NULL, text TEXT NOT NULL, agent_ids TEXT NOT NULL, state TEXT NOT NULL, name TEXT NOT NULL, claimed_time INTEGER,
+        rating REAL, raters INTEGER NOT NULL DEFAULT 0
       ) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS rm_attestations (
         attestation_id TEXT PRIMARY KEY, block INTEGER NOT NULL, log_index INTEGER NOT NULL, time INTEGER,
@@ -461,6 +471,38 @@ export class ReadModel extends Tables {
       CREATE TABLE IF NOT EXISTS rm_agents (agent_id TEXT PRIMARY KEY, state TEXT NOT NULL) WITHOUT ROWID;
     `);
     this.db.prepare("INSERT OR REPLACE INTO rm_meta (key, value) VALUES ('schema', ?)").run(SCHEMA);
+  }
+
+  /**
+   * The rating columns, on a table made before there were any: added where it stands and filled
+   * for the identities that have a rating, in one transaction. Not a new schema - that drops the
+   * tables, and a process answering from this file can't use them until it is restarted too; a
+   * column it never reads does it no harm.
+   */
+  private addRatings(): void {
+    const columns = this.db.prepare("PRAGMA table_info(rm_identities)").all() as { name: string }[];
+    if (columns.some((c) => c.name === "rating")) return;
+    this.db.exec("BEGIN");
+    try {
+      this.db.exec("ALTER TABLE rm_identities ADD COLUMN rating REAL; ALTER TABLE rm_identities ADD COLUMN raters INTEGER NOT NULL DEFAULT 0;");
+      const set = this.db.prepare("UPDATE rm_identities SET rating = ?, raters = ? WHERE ubid = ?");
+      for (const ubid of this.rated()) {
+        const r = this.store.reputation(ubid);
+        set.run(r.ratingAverage, r.ratings.length, ubid);
+      }
+      this.db.exec("COMMIT");
+    } catch (e) {
+      this.db.exec("ROLLBACK");
+      throw e;
+    }
+    this.version++;
+  }
+
+  /** The UBIDs anyone has rated: the only ones whose rating is worth working out when every row is written. */
+  private rated(): Set<Hex> {
+    const rated = new Set<Hex>();
+    for (const a of this.store.attestations.values()) if (a.attestationType === AttestationType.RATING) rated.add(a.ubid);
+    return rated;
   }
 
   private index(): void {
@@ -479,6 +521,7 @@ export class ReadModel extends Tables {
     this.generation = this.store.generation;
     const stamp = this.logStamp();
     const current = this.current();
+    if (current) this.addRatings();
     const kept = () => {
       const stored = (this.db.prepare("SELECT value FROM rm_meta WHERE key = 'log'").get() as { value: string } | undefined)?.value;
       const rows = (this.db.prepare("SELECT COUNT(*) AS n FROM rm_identities").get() as { n: number }).n;
@@ -695,7 +738,9 @@ export class ReadModel extends Tables {
     }
   }
 
-  private rowOf(id: IdentityState, stars?: Map<Hex, number>): Row {
+  private rowOf(id: IdentityState, stars?: Map<Hex, number>, rated?: Set<Hex>): Row {
+    // Every row at once is given the star counts and who is rated, so only those are worked out one by one.
+    const reputation = stars && rated && !rated.has(id.ubid) ? null : this.store.reputation(id.ubid);
     return {
       ubid: id.ubid,
       created_block: Number(id.created.blockNumber),
@@ -713,7 +758,9 @@ export class ReadModel extends Tables {
       state: encode(id),
       name: this.names.listName(id),
       claimed_time: this.claimedAt(id),
-      stars: stars ? stars.get(id.ubid) ?? 0 : this.store.reputation(id.ubid).stars,
+      stars: stars ? stars.get(id.ubid) ?? 0 : reputation!.stars,
+      rating: reputation?.ratingAverage ?? null,
+      raters: reputation?.ratings.length ?? 0,
     };
   }
 
@@ -727,8 +774,9 @@ export class ReadModel extends Tables {
     if (ids.length === 0) return;
     this.version++;
     const insert = this.db.prepare(`INSERT OR REPLACE INTO rm_identities (${COLUMNS.join(", ")}) VALUES (${COLUMNS.map(() => "?").join(", ")})`);
+    const rated = stars ? this.rated() : undefined;
     for (const id of ids) {
-      const row = this.rowOf(id, stars);
+      const row = this.rowOf(id, stars, rated);
       insert.run(...COLUMNS.map((c) => row[c]));
     }
   }
