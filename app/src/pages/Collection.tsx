@@ -112,8 +112,8 @@ export function CollectionPage({ chain, address }: { chain: string; address: str
       </div>
 
       <div className="row" style={{ gap: 28, margin: "18px 0 16px" }}>
+        {listing?.state === "listed" && <Stat n={listing.tokens.toLocaleString("en-US")} label={listing.tokens === 1 ? "token" : "tokens"} />}
         <Stat n={c.identities.toLocaleString("en-US")} label={c.identities === 1 ? "agent" : "agents"} />
-        <Stat n={c.registered.toLocaleString("en-US")} label="registered on ERC-8004" />
         {c.stars !== undefined && <Stat n={c.stars.toLocaleString("en-US")} label={c.stars === 1 ? "star" : "stars"} />}
       </div>
 

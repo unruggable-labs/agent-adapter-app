@@ -81,7 +81,6 @@ export function IdentityPage({ ubid, tab }: { ubid: string; tab: Tab }) {
             {id.standard <= 4 && <a className="agent-link small" href={collectionPath({ chain: id.chain, address: id.boundAddress })} onClick={(e) => { e.preventDefault(); navigate(collectionPath({ chain: id.chain, address: id.boundAddress })); }}>{id.contractName ?? "Collection"} →</a>}
           </div>
           <p className="t3 small" style={{ margin: 0 }}><Ubid value={id.ubid} /></p>
-          {id.card?.agentMetadataPending && <p className="t3 small" style={{ margin: 0 }}>Agent metadata is temporarily unavailable. Retrying shortly.</p>}
           {id.cardStatus === "updating" && !id.card?.agentMetadataPending && <p className="t3 small row" style={{ margin: 0, gap: 6 }}><Spinner /> Updating this profile. It takes a few seconds.</p>}
           {id.card?.name && id.card.name !== displayName(id) && (
             <p className="t2 small" style={{ margin: 0 }}>{id.card.name}<span className="t3"> · from the {id.card.source === "token" ? "token's" : "agent card's"} metadata</span></p>
@@ -91,6 +90,17 @@ export function IdentityPage({ ubid, tab }: { ubid: string; tab: Tab }) {
           <StarButton id={id} />
         </div>
       </div>
+
+      {id.card?.agentMetadataPending && (() => {
+        // The file the agent's registration names didn't load. Say which, for whoever runs the project.
+        // A registration that names no file is not a fault: nothing is said.
+        const uri = (id.agentURI ?? id.registry?.agentURI ?? "").trim();
+        return uri ? (
+          <div className="callout callout-danger" style={{ marginBottom: 16 }}>
+            <b>This agent's metadata file isn't loading.</b> We asked for <span className="mono" style={{ overflowWrap: "anywhere" }}>{uri}</span> and got no answer. If this is your project, check the file is live at that address. We'll show it once it answers.
+          </div>
+        ) : null;
+      })()}
 
       <div className="seg" style={{ marginBottom: 16 }}>
         <button className={tab === "profile" ? "active" : ""} onClick={() => setTab("profile")}>Profile</button>
