@@ -5,7 +5,7 @@ export function Reference() {
   return (
     <>
       <h1 className="page-title">Contract reference</h1>
-      <p className="page-sub">The entry points, grouped by what they do. The audited source is the source of truth; this page is the map.</p>
+      <p className="page-sub">The entry points, grouped by what they do. The contract source is the reference. This page is a summary.</p>
       <Note>
         Full signatures, natspec and errors: <a href="https://github.com/unruggable-labs/adapter" target="_blank" rel="noopener noreferrer">unruggable-labs/adapter</a>,
         <span className="mono"> src/AdapterImplementation.sol</span> and the interfaces under <span className="mono">src/interfaces/</span>. Use proxy addresses for integrations - see <a href={doc("deployments")}>Deployments</a>.

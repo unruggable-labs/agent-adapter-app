@@ -2,7 +2,6 @@ export function License() {
   return (
     <>
       <h1 className="page-title">License</h1>
-      <p className="page-sub">Open source, permissively.</p>
       <p>
         The adapter contracts, this documentation, the indexer and the explorer are released under the
         <b> MIT License</b>. You can use, copy, modify and redistribute them, commercially or not, as long as

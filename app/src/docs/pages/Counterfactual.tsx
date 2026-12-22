@@ -4,13 +4,13 @@ export function Counterfactual() {
   return (
     <>
       <h1 className="page-title">Counterfactual registration</h1>
-      <p className="page-sub">An identity that exists in the event log, keyed by its UBID, that can settle on-chain later - or never.</p>
+      <p className="page-sub">An identity that exists in the event log, keyed by its UBID, that can be registered on-chain later, or not at all.</p>
 
       <H2 id="what">What it is</H2>
       <p>
         The counterfactual functions mirror the on-chain registration and setters but mint nothing and store
         nothing. Each one checks the caller's authority, computes the UBID, emits one event, and returns. The
-        emitted events <b>are</b> the record; an indexer keys them by UBID and reconstructs the current identity
+        emitted events are the record. An indexer keys them by UBID and reconstructs the current identity
         from the latest ones.
       </p>
       <Code lang="solidity">{`counterfactualRegister(standard, boundAddress, tokenId, agentURI)      // the claim; restates the whole record
@@ -23,17 +23,17 @@ counterfactualSetAgentWalletAndUBID(standard, boundAddress, tokenId)    // both 
 
       <H2 id="why">Why</H2>
       <ul className="claim-list">
-        <li><b>Cost.</b> The caller pays event-log gas for a claim and defers the mint until the identity needs registry state - if it ever does.</li>
-        <li><b>Scale.</b> A collection can give every token an identity at mint for one event each.</li>
-        <li><b>Continuity.</b> Reputation earned as a claim carries over to a full registration, because the UBID is the same.</li>
+        <li><b>It's cheap.</b> The caller pays event-log gas for a claim and defers the mint until the identity needs registry state - if it ever does.</li>
+        <li><b>It works for whole collections.</b> A collection can give every token an identity at mint for one event each.</li>
+        <li><b>Reputation carries over.</b> Reputation earned as a claim carries over to a full registration, because the UBID is the same.</li>
       </ul>
 
       <H2 id="verify">Self-verifying events</H2>
       <p>
         Every counterfactual event carries both the UBID and the coordinates it was derived from. An indexer
         recomputes the hash from the coordinates and drops any event whose topic doesn't match. The contract
-        emits nothing that fails this, but an indexer that checks is an indexer that can't be fooled by a
-        look-alike contract's logs.
+        emits nothing that fails this, but checking stops a look-alike contract's logs from fooling an
+        indexer.
       </p>
 
       <H2 id="indexing">Indexing rules</H2>

@@ -9,7 +9,7 @@ export function Identities() {
 
       <H2 id="ubid">The Universal Binding Identifier</H2>
       <p>
-        A UBID is <b>derived, not issued</b>. It is the hash of the controller's coordinates - which chain,
+        Nobody issues a UBID. It's worked out from the controller's coordinates - a hash of which chain,
         which adapter, which standard, which address, which token id - so anyone can compute it offline for
         anything, before a single transaction is sent. A 10,000-token collection already has 10,000 UBIDs.
       </p>
@@ -48,11 +48,11 @@ export function Identities() {
         live agent, not two.
       </p>
       <div className="converge">
-        <div className="converge-in"><span className="chip">Untouched</span><span className="chip">Claimed</span><span className="chip">Registered</span></div>
+        <div className="converge-in"><span className="chip">Untouched</span>{" "}<span className="chip">Claimed</span>{" "}<span className="chip">Registered</span></div>
         <svg className="converge-join" viewBox="0 0 56 72" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden>
           <path d="M0 12 C 22 12, 20 36, 40 36" /><path d="M0 36 H 40" /><path d="M0 60 C 22 60, 20 36, 40 36" /><path d="M37 33l3 3-3 3" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
-        <div className="converge-out"><span className="converge-out-label">the same UBID throughout</span><span className="mono t2 converge-hash">0x989abafdb21e6029…9eb199fcb9</span></div>
+        <div className="converge-out"><span className="converge-out-label">the same UBID throughout</span>{" "}<span className="mono t2 converge-hash">0x989abafdb21e6029…9eb199fcb9</span></div>
       </div>
 
       <H2 id="record">What a record holds</H2>

@@ -4,8 +4,10 @@
 business with get a lookup ("who operates this, and are they any good?"). Lead every surface
 and explanation with that; introduce mechanism only as answers to attacks (impersonation →
 mutual pointing, review-wiping → append-only log, cost → counterfactual claims, ownership →
-deed bindings). Vocabulary: **the agent** (off-chain software) / **the record** (UBID, where
-reputation lives) / **the deed** (what controls the record) / **the hands** (operating wallet).
+deed bindings). Vocabulary, as the docs use it: **the agent** (off-chain
+software) / **the profile** (what people look up, named by its UBID, where reputation lives) /
+**the controller** (the token, contract or address the profile is bound to; the **holder** is
+whoever has it now) / **the operating wallet** (the key the agent signs with).
 Say "agent", never "bot". Copy is written in Thomas's plain voice: short sentences,
 contractions, no jargon-first explanations, plain dashes (never em dashes) in all site copy,
 tooltips kept to the fewest sentences that do the job.

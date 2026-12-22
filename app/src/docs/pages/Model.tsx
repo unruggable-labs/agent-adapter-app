@@ -18,7 +18,7 @@ const PARTS: Record<PartKey, Part> = {
     what: "Software, off-chain",
     icon: <><rect x="4" y="4" width="16" height="16" rx="2" /><rect x="9" y="9" width="6" height="6" rx="1" /><path d="M9 4V2M15 4V2M9 22v-2M15 22v-2M4 9H2M4 15H2M22 9h-2M22 15h-2" /></>,
     body: <>The agent's underlying software, running on a server somewhere. The profile points to it.</>,
-    demo: <>PunkBot, running on somebody's server.</>,
+    demo: <>PunkAgent, running on somebody's server.</>,
     more: { href: doc("reputation"), label: "What people say about it" },
   },
   profile: {
@@ -26,7 +26,7 @@ const PARTS: Record<PartKey, Part> = {
     what: "What people look up",
     icon: <><rect x="3" y="5" width="18" height="14" rx="2" /><circle cx="9" cy="11" r="2" /><path d="M5.8 16c.7-1.3 1.8-2 3.2-2s2.5.7 3.2 2M15 10h4M15 13.5h3" /></>,
     body: <>Contains details about an agent - its name, description, operating wallet, and <b>reputation</b>. The agent and its profile are identified by a unique identifier, the UBID.</>,
-    demo: <>PunkBot's profile shows its ratings and reviews, and points to where you can interact with it.</>,
+    demo: <>PunkAgent's profile shows its ratings and reviews, and points to where you can interact with it.</>,
     more: { href: doc("identities"), label: "Identities and UBIDs" },
   },
   controller: {
@@ -42,7 +42,7 @@ const PARTS: Record<PartKey, Part> = {
     what: "The key the agent signs with",
     icon: <><rect x="3" y="6" width="18" height="13" rx="2" /><path d="M3 10.5h18" /><circle cx="17" cy="14.8" r="1.2" /></>,
     body: <>The key the agent actually signs transactions with. It can be a hot wallet, is easily replaceable, and it holds <b>no inherent authority</b> over the profile.</>,
-    demo: <>The wallet PunkBot signs transactions with.</>,
+    demo: <>The wallet PunkAgent signs transactions with.</>,
     more: { href: doc("wallets"), label: "Operating wallets" },
   },
 };

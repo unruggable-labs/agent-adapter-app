@@ -20,8 +20,8 @@ export function Standards() {
 
       <H2 id="rules">The eight standards</H2>
       <p>
-        The adapter re-reads the controller on every gated call, so control moves the moment the token does -
-        no claim step, no stale owner. Numbering is part of the UBID and never changes.
+        The adapter re-reads the controller on every gated call, so control moves when the token does.
+        Numbering is part of the UBID and never changes.
       </p>
       <div className="table-scroll">
         <table className="table">
@@ -29,7 +29,7 @@ export function Standards() {
           <tbody>
             {ROWS.map((r, i) => (
               <tr key={r.name}>
-                <td><span className="row" style={{ gap: 8 }}><span className="num t3">{i}</span><StandardBadge name={r.name} /></span></td>
+                <td><span className="row" style={{ gap: 8 }}><span className="num t3">{i}</span>{" "}<StandardBadge name={r.name} /></span></td>
                 <td className="td-wrap">{r.controller}</td>
                 <td>{r.delegation ? "yes" : "no"}</td>
                 <td className="td-wrap t2">{r.note}</td>
@@ -52,8 +52,8 @@ export function Standards() {
       <p>
         Because the standard is in the UBID, an ERC-1155 token can be claimed as ERC1155 (control by balance) or
         as ERC1155F (control by ownerOf) and get two different identities with two separate reputations. Nothing
-        in the protocol names one canonical. The rule of thumb: pick the standard that describes how the token
-        is actually held. One owner and an ownerOf - use the ownerOf rule. Many holders - use the balance rule.
+        in the protocol names one canonical. Pick the standard that matches how the token
+        is held. One owner and an ownerOf - use the ownerOf rule. Many holders - use the balance rule.
       </p>
       <Note tone="warn">
         The explorer warns before a second identity is created under a different standard for the same

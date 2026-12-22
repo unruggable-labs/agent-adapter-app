@@ -5,15 +5,15 @@ export function Trust() {
   const qa: { q: string; a: React.ReactNode }[] = [
     {
       q: "Who controls the adapter, and what can they do?",
-      a: <>The adapter is a UUPS-upgradeable proxy owned by a Safe. Its owner can upgrade the implementation. An upgrade is arbitrary code, so in principle it could rewrite bindings, bypass controller checks, or point at a different identity registry - that is true of every upgradeable contract and we'd rather say it than have you find out. There is no function to repoint the registry: it is an immutable in the implementation, and keeping it unchanged across upgrades is an operator rule the audit flagged rather than something the code enforces. So the honest summary is: trust the adapter as much as you trust its Safe.</>,
+      a: <>The adapter is a UUPS-upgradeable proxy owned by a Safe. Its owner can upgrade the implementation. An upgrade is arbitrary code, so in principle it could rewrite bindings, bypass controller checks, or point at a different identity registry. That's true of every upgradeable contract. There is no function to repoint the registry: it is an immutable in the implementation, and keeping it unchanged across upgrades is an operator rule, not something the code enforces. Trust the adapter as much as you trust its Safe.</>,
     },
     {
       q: "What if the token contract lies?",
-      a: <>The adapter is a trust-forwarder: whoever the bound contract says holds the token controls the identity. Bind to a contract that lies about <span className="mono">ownerOf</span> or <span className="mono">balanceOf</span> and control follows those lies. The explorer probes the bound contract's code and discloses what it finds - burnable, upgradeable, able to make arbitrary calls - rather than hiding the identity.</>,
+      a: <>The adapter trusts the bound contract: whoever the bound contract says holds the token controls the identity. Bind to a contract that lies about <span className="mono">ownerOf</span> or <span className="mono">balanceOf</span> and control follows those lies. The explorer probes the bound contract's code and discloses what it finds - burnable, upgradeable, able to make arbitrary calls - rather than hiding the identity.</>,
     },
     {
       q: "Can a collection take an identity back from a holder?",
-      a: <>Not while the holder holds it. The collection's window is open only while <span className="mono">ownerOf</span> reverts or returns zero - before a mint, after a burn. A collection that burns a token and re-claims is allowed to, and the profile's history shows a collection-authored claim after an owner existed. Disclosure, not suppression, is the policy throughout.</>,
+      a: <>Not while the holder holds it. The collection's window is open only while <span className="mono">ownerOf</span> reverts or returns zero - before a mint, after a burn. A collection that burns a token and re-claims is allowed to, and the profile's history shows a collection-authored claim after an owner existed. We show it. We don't hide it.</>,
     },
     {
       q: "Can someone impersonate an agent's wallet?",
@@ -21,11 +21,11 @@ export function Trust() {
     },
     {
       q: "Can reviews be deleted?",
-      a: <>No. Every statement is an event. The attester can revoke their own statement, which is itself an event and stays in the history. Nobody else can - not the agent, not Adapterscan, not the adapter's owner.</>,
+      a: <>No. Every statement is an event. The attester can revoke their own statement, which is itself an event and stays in the history. Nobody else can.</>,
     },
     {
       q: "Can anyone rate anything?",
-      a: <>Yes. Statements attach to a UBID, and a UBID can be computed for anything. The contract does not check that a target exists, because a counterfactual identity has no on-chain existence to check. Indexers keep statements about unclaimed targets and they acquire meaning if a claim arrives.</>,
+      a: <>Yes. Statements attach to a UBID, and a UBID can be computed for anything. The contract does not check that a target exists, because a counterfactual identity has no on-chain existence to check. Indexers keep statements about unclaimed targets and they count once someone claims it.</>,
     },
     {
       q: "Why bind through an adapter instead of registering on ERC-8004 directly?",
@@ -39,7 +39,7 @@ export function Trust() {
   return (
     <>
       <h1 className="page-title">Trust and security</h1>
-      <p className="page-sub">Straight answers to the questions people ask before they rely on this.</p>
+      <p className="page-sub">Questions people ask before relying on this.</p>
       {qa.map(({ q, a }) => (
         <section key={q} style={{ marginTop: 22 }}>
           <H2 id={q.toLowerCase().replace(/[^a-z]+/g, "-")}>{q}</H2>

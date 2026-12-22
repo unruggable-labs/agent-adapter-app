@@ -14,7 +14,7 @@ export function Wallets() {
       <p>
         Either alone is trivially faked: a scam agent can name a famous wallet, a random wallet can claim to be a
         famous agent's. Verification requires <b>both statements from both signers</b>. The explorer shows a
-        one-directional claim as exactly that, and never presents it as verified.
+        one-sided claim as unverified.
       </p>
 
       <H2 id="calls">The calls</H2>
@@ -58,8 +58,8 @@ AgentWalletSet(uint256 agentId, address newWallet, address owner, uint256 deadli
       <p>
         The operating wallet holds <b>no authority over the profile</b>. It cannot change the URI, the metadata,
         or the wallet link from the profile's side. It can only speak for itself: confirm or withdraw its half,
-        and make attestations like any other address. Losing a hot wallet therefore costs an agent its link, not
-        its identity - the controller names a new wallet and the new wallet confirms.
+        and make attestations like any other address. If a hot wallet is lost, the controller names a new one
+        and it confirms. The identity is untouched.
       </p>
     </>
   );

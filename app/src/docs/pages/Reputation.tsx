@@ -18,7 +18,7 @@ export function Reputation() {
       <table className="table">
         <thead><tr><th>Type</th><th>Payload</th><th>How it counts</th><th>Meaning</th></tr></thead>
         <tbody>
-          <tr><td><TypeBadge name="STAR" /></td><td className="mono small">one byte: 0 or 1</td><td>latest per attester; counted</td><td className="td-wrap">A cheap thumbs up. Withdrawable - it's a position, not a deletion.</td></tr>
+          <tr><td><TypeBadge name="STAR" /></td><td className="mono small">one byte: 0 or 1</td><td>latest per attester; counted</td><td className="td-wrap">A cheap thumbs up. You can take it back.</td></tr>
           <tr><td><TypeBadge name="RATING" /></td><td className="mono small">score (0-100) ‖ optional text</td><td>latest per attester; averaged</td><td className="td-wrap">Your opinion of the agent, with an optional review. Re-rating supersedes both; earlier versions stay in the history.</td></tr>
           <tr><td><TypeBadge name="REVIEW" /></td><td className="mono small">UTF-8 text</td><td>all live ones accumulate</td><td className="td-wrap">A comment: text with no score. It shows with the reviews and doesn't move the rating.</td></tr>
           <tr><td><TypeBadge name="INTERACTION" /></td><td className="mono small">score ‖ reference ‖ text</td><td>all live ones accumulate</td><td className="td-wrap">A record of one dealing: a 0-100 score, the transaction hash, optional text.</td></tr>
@@ -43,7 +43,7 @@ revoke(bytes32 attestationId)`}</Code>
         <li><b>Stream types</b> (transaction record, comment): every live statement counts, each revocable on its own.</li>
         <li><b>Revocation</b> changes state only when the revoker is the attester. Anything else is recorded and inert - the explorer's history tab shows those too.</li>
         <li><b>Invalid payloads</b> - a rating above 100, an empty review - are excluded from aggregation at read time, never errors.</li>
-        <li><b>Attest before claim</b> is allowed. A statement about a UBID nothing has claimed yet is kept, and acquires meaning if a claim arrives.</li>
+        <li><b>Attest before claim</b> is allowed. A statement about a UBID nothing has claimed yet is kept, and counts once someone claims it.</li>
       </ul>
       <Note>
         Nothing is stored on-chain for any of this and there is no getter. The rules above are the

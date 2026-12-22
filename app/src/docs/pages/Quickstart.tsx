@@ -7,7 +7,7 @@ export function Quickstart() {
   return (
     <>
       <h1 className="page-title">Quickstart</h1>
-      <p className="page-sub">Give something you control an identity, from TypeScript with viem, on Sepolia. Four calls.</p>
+      <p className="page-sub">Give something you control an identity, from TypeScript with viem, on Sepolia. Four steps.</p>
 
       <H2 id="setup">Set up</H2>
       <p>Node 18+, <span className="mono">npm install viem</span>, a Sepolia RPC URL, and a wallet with a little test ETH.</p>
@@ -52,7 +52,7 @@ const ubid = await publicClient.readContract({
 // Optional: a name the explorer will show.
 await wallet.writeContract({
   address: ADAPTER, abi, functionName: "counterfactualSetMetadata",
-  args: [ERC721, NFT, TOKEN_ID, "name", toHex("PunkBot")],
+  args: [ERC721, NFT, TOKEN_ID, "name", toHex("PunkAgent")],
 });`}</Code>
       <p>For your own address instead of a token, the standard is 5 (ACCOUNT), the bound address is your address, and the token id is 0.</p>
 
@@ -81,6 +81,7 @@ await wallet.writeContract({
 });
 
 // a record of one transaction: score ‖ tx hash ‖ optional note, with the hash in the variant slot too
+const txHash = "0x…"; // the hash of the transaction you had with the agent
 await wallet.writeContract({
   address: ADAPTER, abi, functionName: "attest",
   args: [5, ubid, txHash, concatHex([toHex(95, { size: 1 }), txHash, toHex("Settled in one block.")])],
@@ -92,7 +93,7 @@ await wallet.writeContract({
 
       <Note>
         Every write is authority-checked by the contract. Simulating the call first (viem's <span className="mono">simulateContract</span>)
-        tells you whether you'd pass before you sign - that is exactly what the explorer's create flow does.
+        tells you whether you'd pass before you sign. The explorer's create flow does the same.
       </Note>
     </>
   );
