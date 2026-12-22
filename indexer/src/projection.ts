@@ -610,7 +610,7 @@ export class ProjectionStore extends StoreView {
     const superseded = id.agentIds.filter((a) => a !== agentId);
     if (!id.agentIds.includes(agentId)) id.agentIds.push(agentId);
     const registeredBy = (ev.args.registeredBy as string).toLowerCase() as Address;
-    this.record(id.ubid, ev, order, registeredBy, `ERC-8004 agent #${agentId} minted on the shared registry for these coordinates.${superseded.length ? ` It supersedes #${superseded.map(String).join(", #")}: the record follows this agent now.` : ""}`);
+    this.record(id.ubid, ev, order, registeredBy, `ERC-8004 agent #${agentId} minted on the shared registry.${superseded.length ? ` It supersedes #${superseded.map(String).join(", #")}: the record follows this agent now.` : ""}`);
   }
 
   private withAgent(ev: LogEvent, fn: (a: AgentState) => void, effect?: (a: AgentState) => string): void {

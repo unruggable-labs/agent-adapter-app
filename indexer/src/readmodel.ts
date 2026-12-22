@@ -28,7 +28,7 @@ import type { AttestationRecord, IdentityState, OrderKey, ProjectionStore } from
  */
 
 /** Bumped when a column or its meaning changes: the table is dropped and built again. */
-const SCHEMA = "6";
+const SCHEMA = "7";
 
 export type Registration = "registered" | "counterfactual" | "unclaimed";
 export const registrationOf = (i: IdentityState): Registration => (i.agentIds.length > 0 ? "registered" : i.claimed ? "counterfactual" : "unclaimed");
