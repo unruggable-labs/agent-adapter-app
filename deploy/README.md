@@ -44,8 +44,8 @@ What runs where:
   chain's API itself.
 - Wallet connection is Reown AppKit (the WalletConnect modal). It needs a project id
   from https://cloud.reown.com, free. Put it in `/srv/adapter/app/.env.production.local`
-  as `VITE_WC_PROJECT_ID=…` once; Vite reads that file at build time, the deploy leaves it
-  alone (it is git-ignored), and every later deploy picks it up. Without it the app falls
+  as `VITE_WC_PROJECT_ID=…` once; the deploy copies it into the folder it builds in
+  (`app.build`), where Vite reads it, and leaves the original alone (it is git-ignored). Without it the app falls
   back to plain injected-wallet buttons.
 
 ## First boot (once, needs sudo)

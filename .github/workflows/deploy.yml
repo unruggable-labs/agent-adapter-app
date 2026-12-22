@@ -68,6 +68,9 @@ jobs:
             mkdir -p app.build
             find app.build -mindepth 1 -maxdepth 1 ! -name node_modules -exec rm -rf {} +
             git archive "$DEPLOY_SHA" app | tar -x -C app.build --strip-components=1
+            # The box's own build settings (the wallet-connect project id) are not in git: they
+            # live beside the live app, and a build without them has no wallet modal.
+            for f in app/.env*.local; do if [ -f "$f" ]; then cp -p "$f" app.build/; fi; done
             (cd app.build && deps && VITE_SEPOLIA_API=/api npm run build 2>&1 | tail -5)
             test -f app.build/dist/index.html
 

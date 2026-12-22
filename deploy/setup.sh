@@ -39,6 +39,8 @@ echo "== 2/6 build =="
 DEPS='want=$(sha256sum package-lock.json | cut -d" " -f1); if [ -d node_modules ] && [ "$(cat node_modules/.lock-sha256 2>/dev/null)" = "$want" ]; then echo "  dependencies unchanged"; else npm ci --no-audit --no-fund 2>&1 | tail -2; echo "$want" > node_modules/.lock-sha256; fi'
 as_deploy "cd $DIR/indexer && $DEPS"
 as_deploy "mkdir -p $DIR/app.build && find $DIR/app.build -mindepth 1 -maxdepth 1 ! -name node_modules -exec rm -rf {} + && git -C $DIR archive HEAD app | tar -x -C $DIR/app.build --strip-components=1"
+# The box's own build settings (the wallet-connect project id) are not in git: they live beside the live app.
+as_deploy "cd $DIR && for f in app/.env*.local; do if [ -f \"\$f\" ]; then cp -p \"\$f\" app.build/; fi; done"
 as_deploy "cd $DIR/app.build && $DEPS && VITE_SEPOLIA_API=/api npm run build 2>&1 | tail -3 && test -f dist/index.html"
 as_deploy "cd $DIR && rm -rf app/dist.new app/dist.old && cp -a app.build/dist app/dist.new && { [ ! -d app/dist ] || mv app/dist app/dist.old; } && mv app/dist.new app/dist && rm -rf app/dist.old"
 
