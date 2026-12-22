@@ -286,10 +286,6 @@ export function StatsPage({ chains: offered, allChains = false }: { chains: Netw
           </label>
         </div>
       </div>
-      <p className="page-sub">
-        Identities created, statements made, and who is making them, from the adapter's own events.
-        {allChains && " Every chain is counted by its own indexer and added up here."}
-      </p>
 
       {data && <div className="row wrap small t3" style={{ gap: 12, marginBottom: 14 }}>
         {Object.entries(data.overview).map(([chain, o]) => <span key={chain}>{NETWORKS[chain].label}: {o.indexed?.state ?? "indexed"}{o.indexed?.lastSyncAt != null && <> · synced <EventDate timestamp={o.indexed.lastSyncAt / 1000} /></>}{o.indexed?.syncedTo && <> · block {o.indexed.syncedTo}</>}</span>)}
