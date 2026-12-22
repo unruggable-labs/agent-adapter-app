@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Empty, EventDate, Addr, Badge, ControllerCell, Modal, MultiSelect, Pager, registrationOf, SkeletonRows, Spinner, StandardBadge, Tip, TYPE_HUE, TypeBadge, UbidCell } from "../components/ui";
+import { Empty, EventDate, SortTh, useSort, Addr, Badge, ControllerCell, Modal, MultiSelect, Pager, registrationOf, SkeletonRows, Spinner, StandardBadge, TYPE_HUE, TypeBadge, UbidCell } from "../components/ui";
 import type { Hex } from "viem";
 import { adapterOf, api, type AttestationRow } from "../lib/api";
 import { ChainFilter, ChainTag, useChainParam } from "../components/chains";
@@ -23,12 +23,13 @@ export function AttestationsPage() {
   const from = params.has("from") ? Number(params.get("from")) : undefined;
   const to = params.has("to") ? Number(params.get("to")) : undefined;
   const chain = useChainParam(); // ?chain=base on the hub
+  const { dir } = useSort([] as const);
 
   // The indexer filters, orders and slices; each row comes with the identity it is about.
   const attester = mineOnly && signer ? signer.address : undefined;
   const { data, status } = useLive(
-    () => api.attestations({ limit: PAGE_SIZE, offset: page * PAGE_SIZE, type: types, standard: standards, attester, resolution, from, to, chain: chain ? [chain] : undefined }),
-    [page, types.join(","), standards.join(","), attester, chain, resolution, from, to],
+    () => api.attestations({ limit: PAGE_SIZE, offset: page * PAGE_SIZE, type: types, standard: standards, attester, resolution, from, to, chain: chain ? [chain] : undefined, dir }),
+    [page, types.join(","), standards.join(","), attester, chain, resolution, from, to, dir],
   );
   // A change of filters goes back to the first page without leaving a history entry.
   useEffect(() => {
@@ -64,7 +65,7 @@ export function AttestationsPage() {
         <table className="table clickable">
           <thead>
             <tr>
-              <th><Tip tip="The identity the statement is about. The mark beside it: a chain link means an ERC-8004 agent is minted for it, a dashed ring means it is a counterfactual claim only, a dotted ring means nothing has claimed it yet.">UBID</Tip></th>{IS_HUB && <th>Chain</th>}<th>Type</th><th>Standard</th><th>Controller</th><th>Attester</th><th>Payload</th><th className="td-right">Date / block</th><th>State</th><th></th>
+              <th>UBID</th>{IS_HUB && <th>Chain</th>}<th>Type</th><th>Standard</th><th>Controller</th><th>Attester</th><th>Payload</th><SortTh className="td-right">Date / block</SortTh><th>State</th><th></th>
             </tr>
           </thead>
           <tbody>

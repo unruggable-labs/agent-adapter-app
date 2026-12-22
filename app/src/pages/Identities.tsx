@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { ChainFilter, ChainTag, useChainParam } from "../components/chains";
 import { CollectionTile } from "../components/collections";
-import { Empty, EventDate, Addr, ControllerCell, Modal, MultiSelect, Pager, registrationOf, RegistrationMark, Skeleton, SkeletonRows, StandardBadge, StatusBadge, Tip, UbidCell, type Registration } from "../components/ui";
+import { Empty, EventDate, SortTh, useSort, Addr, ControllerCell, Modal, MultiSelect, Pager, registrationOf, RegistrationMark, Skeleton, SkeletonRows, StandardBadge, StatusBadge, Tip, UbidCell, type Registration } from "../components/ui";
 import { api, type IdentitiesQuery } from "../lib/api";
 import { useApp, useLive } from "../lib/app-state";
 import { fmt, IS_HUB, STANDARD_NAMES } from "../lib/chain";
@@ -50,10 +50,11 @@ export function IdentitiesPage() {
     const t = setTimeout(() => setParam("q", typed.trim()), 250);
     return () => clearTimeout(t);
   }, [typed, q]);
+  const { sort, dir } = useSort(["stars", "rating", "name", "created"] as const);
   const filtered = registration.length + standard.length > 0 || q !== "" || from !== undefined || to !== undefined;
   const { data, status } = useLive(
-    () => api.identities({ limit: PAGE_SIZE, offset: page * PAGE_SIZE, chain: chain ? [chain] : undefined, registration, standard, q: q || undefined, from, to }),
-    [page, chain, registration.join(","), standard.join(","), q, from, to],
+    () => api.identities({ limit: PAGE_SIZE, offset: page * PAGE_SIZE, chain: chain ? [chain] : undefined, registration, standard, q: q || undefined, from, to, sort, dir }),
+    [page, chain, registration.join(","), standard.join(","), q, from, to, sort, dir],
   );
   const total = data?.total ?? (filtered ? 0 : (overview?.identities ?? 0));
   const active = registration.length + standard.length;
@@ -95,13 +96,13 @@ export function IdentitiesPage() {
         <table className="table clickable">
           <thead>
             <tr>
-              <th><Tip tip="The Universal Binding Identifier - the permanent hash naming this identity. Everything (reputation, wallet links, registration) attaches to this. The mark beside it: a chain link means an ERC-8004 agent is minted, a dashed ring means a counterfactual claim only.">UBID</Tip></th>
+              <th><Tip tip="The permanent ID for this identity.">UBID</Tip></th>
               {IS_HUB && <th>Chain</th>}
-              <th><Tip tip="What kind of controller controls the identity: a token standard means whoever owns the token controls it; ACCOUNT means the address itself; CONTRACT_OWNABLE/ADMIN mean the contract's owner or admins.">Standard</Tip></th>
-              <th><Tip tip="The thing that controls this identity: its collection (name when known, else the contract address) and token id. For account standards, the address itself.">Controller</Tip></th>
-              <th><Tip tip="How the identity exists: 'ERC-8004 #ID' means a real agent was minted on the shared registry with that id; 'counterfactual' means it lives in the event log without a mint. Both share the same UBID and history.">Registration</Tip></th>
-              <th className="td-center"><Tip tip="Average of each attester's latest live 0-100 rating.">Rating</Tip></th>
-              <th className="td-center">Stars</th><th>Created</th>
+              <th><Tip tip="What kind of thing controls this identity.">Standard</Tip></th>
+              <SortTh by="name" first="asc"><Tip tip="The token or address that controls this identity.">Controller</Tip></SortTh>
+              <th><Tip tip="Whether an ERC-8004 agent has been minted for it.">Registration</Tip></th>
+              <SortTh by="rating" className="td-center"><Tip tip="The average rating, out of 100.">Rating</Tip></SortTh>
+              <SortTh by="stars" className="td-center">Stars</SortTh><SortTh>Created</SortTh>
             </tr>
           </thead>
           <tbody>

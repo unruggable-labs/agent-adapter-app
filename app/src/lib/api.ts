@@ -303,8 +303,10 @@ export interface IdentitiesQuery {
   not?: string;
   tokenId?: string;
   q?: string;
-  /** Newest first unless: the most starred first, the lowest token id, or by name. */
-  sort?: "stars" | "tokenId" | "name";
+  /** Newest first unless: the most starred, the best rated, the lowest token id, by name, or by when it was made. */
+  sort?: "stars" | "rating" | "tokenId" | "name" | "created";
+  /** Turns the order round: `asc` is fewest stars, lowest rating, oldest; a name runs `asc` unless `desc`. */
+  dir?: "asc" | "desc";
 }
 
 export interface AttestationsQuery {
@@ -318,6 +320,8 @@ export interface AttestationsQuery {
   standard?: string[];
   attester?: string;
   ubid?: string;
+  /** Newest first unless `asc`: oldest first. */
+  dir?: "asc" | "desc";
 }
 
 import { API_BASE } from "./chain";

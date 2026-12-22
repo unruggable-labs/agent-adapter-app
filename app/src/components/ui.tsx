@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { Identity } from "../lib/api";
 import { controlLine, displayName, fmt, scanAgentUrl, shortHex, shortTokenId } from "../lib/chain";
+import { setSearchParams, useSearchParams } from "../lib/url";
 
 /** The identity's picture: its NFT image (or agent card image) when it has one, else a mark
  *  derived from the UBID - the same identity renders the same face everywhere, forever. An
@@ -274,6 +275,42 @@ export function Pager({ offset, limit, total, onChange }: { offset: number; limi
         <button className="btn btn-sm" disabled={at >= last} onClick={() => onChange(at + limit)}>Next</button>
       </span>
     </span>
+  );
+}
+
+/** What a list is ordered by, from the address bar (?sort=stars&dir=asc). No `sort` is the list's own order, newest first. */
+export function useSort<K extends string>(keys: readonly K[]): { sort: K | undefined; dir: "asc" | "desc" | undefined } {
+  const params = useSearchParams();
+  const asked = params.get("sort");
+  const dir = params.get("dir");
+  return { sort: keys.find((k) => k === asked), dir: dir === "asc" || dir === "desc" ? dir : undefined };
+}
+
+/**
+ * A column heading that orders the list. A click orders by it, the way round that column usually
+ * goes (`first`); a click on the one in use turns it round. `by` is the `sort` the server takes;
+ * leave it out for the column the list is in already (when it was made), which needs no `sort`.
+ * The order is in the address bar, so it can be shared, and a change goes back to page one.
+ */
+export function SortTh({ by, first = "desc", className, children }: { by?: string; first?: "asc" | "desc"; className?: string; children: ReactNode }) {
+  const params = useSearchParams();
+  const on = (params.get("sort") ?? undefined) === by || (by === undefined && params.get("sort") === "created");
+  const dir = on ? (params.get("dir") === "asc" ? "asc" : params.get("dir") === "desc" ? "desc" : first) : null;
+  const click = () =>
+    setSearchParams((p) => {
+      const next = on ? (dir === "asc" ? "desc" : "asc") : first;
+      if (by) p.set("sort", by);
+      else p.delete("sort");
+      if (next === first) p.delete("dir");
+      else p.set("dir", next);
+      p.delete("page");
+    }, "replace");
+  return (
+    <th className={className} aria-sort={dir === "asc" ? "ascending" : dir === "desc" ? "descending" : undefined}>
+      <button className={`th-sort${on ? " is-on" : ""}`} onClick={click}>
+        {children}{dir && <span aria-hidden> {dir === "asc" ? "↑" : "↓"}</span>}
+      </button>
+    </th>
   );
 }
 
