@@ -59,7 +59,7 @@ export function EnsPage() {
   return (
     <div className="page fade-in">
       <div className="page-head">
-        <h1 className="page-title">ENS names</h1>
+        <h1 className="page-title">ENS agents</h1>
         <div className="row">
           <button className="btn btn-primary" onClick={() => navigate("/create?ens=")}>Bind an ENS name</button>
         </div>
@@ -73,7 +73,7 @@ export function EnsPage() {
       </Section>
 
       <Section
-        label="ENS agents"
+        label="All ENS agents"
         actions={data && data.counts.ok + data.counts.orphaned > 0 ? <span className="t3 small">{fmt(data.counts.ok)} controlled · {fmt(data.counts.orphaned)} with nobody in control</span> : undefined}
       >
         <div className="row wrap" style={{ gap: 8, marginBottom: 12 }}>
