@@ -1,13 +1,28 @@
 import { useEffect, useMemo, useState } from "react";
 import type { Address } from "viem";
 import { EnsStateBadge } from "../components/ens-identity";
-import { Avatar, Badge, Empty, EventDate, Section, SkeletonRows, Spinner, StatusBadge } from "../components/ui";
-import { api } from "../lib/api";
+import { Avatar, Badge, Empty, EventDate, MultiSelect, Pager, Section, SkeletonRows, Spinner, StatusBadge } from "../components/ui";
+import { api, type EnsState } from "../lib/api";
 import { useApp, useLive } from "../lib/app-state";
 import { fmt } from "../lib/chain";
 import { ensWhoisUrl, ownedEnsNames, type OwnedEnsName } from "../lib/ens";
+import { setSearchParams, usePageParam, useSearchParams } from "../lib/url";
 
 type Agents = Awaited<ReturnType<typeof api.ensAgents>>;
+
+const PAGE_SIZE = 25;
+const STATES: EnsState[] = ["ok", "stranded", "wrapped", "reminted", "expired"];
+const STATE_LABEL: Record<EnsState, string> = { ok: "Controlled", stranded: "Stranded by ENSv2", wrapped: "Held by the wrapper", reminted: "Token replaced", expired: "Name expired" };
+const VERSIONS = ["ENSv1", "ENSv2"] as const;
+
+/** Set or clear one query parameter, back to page one, without a history entry per change. */
+function setParam(key: string, value: string) {
+  setSearchParams((p) => {
+    if (value) p.set(key, value);
+    else p.delete(key);
+    p.delete("page");
+  }, "replace");
+}
 
 /**
  * ENS names as agents, in one place (it is where ens8004.xyz points now): the way into the
@@ -15,16 +30,31 @@ type Agents = Awaited<ReturnType<typeof api.ensAgents>>;
  * a name. On Ethereum only. The list is the indexer's (`/api/ens`): a name is one token on v1
  * and another on v2, and a subname's is in its parent's own contract, so "bound to ENS" is not
  * a filter on one collection - the indexer knows which tokens are names.
+ *
+ * The list is a page at a time and its filters are in the address bar (?status=all&version=2&q=nick).
+ * With no `status` it is the agents somebody controls: one whose name was stranded or lapsed is
+ * nobody's, and is shown when asked for.
  */
 export function EnsPage() {
   const { signer, navigate } = useApp();
-  const { data, status } = useLive(() => api.ensAgents(), []);
-  // The live agent for each name, to say which of your names already has one.
-  const byName = useMemo(() => {
-    const out = new Map<string, Agents["items"][number]>();
-    for (const i of data?.items ?? []) if (i.state === "ok" && !out.has(i.name)) out.set(i.name, i);
-    return out;
-  }, [data]);
+  const [page, setPage] = usePageParam();
+  const params = useSearchParams();
+  const asked = params.get("status");
+  const states: EnsState[] = asked === null ? ["ok"] : asked === "all" ? [] : asked.split(",").filter((s): s is EnsState => (STATES as string[]).includes(s));
+  const versions = VERSIONS.filter((v) => params.get("version") === v.slice(-1));
+  const q = params.get("q") ?? "";
+  const [typed, setTyped] = useState(q);
+  // The box writes ?q a moment after typing stops, so each key isn't a request.
+  useEffect(() => {
+    if (typed.trim() === q) return;
+    const t = setTimeout(() => setParam("q", typed.trim()), 250);
+    return () => clearTimeout(t);
+  }, [typed, q]);
+  const { data, status } = useLive(
+    () => api.ensAgents({ limit: PAGE_SIZE, offset: page * PAGE_SIZE, state: states, version: versions.length === 1 ? (Number(versions[0].slice(-1)) as 1 | 2) : undefined, q: q || undefined }),
+    [page, states.join(","), versions.join(","), q],
+  );
+  const filtered = asked !== null || versions.length === 1 || q !== "";
 
   return (
     <div className="page fade-in">
@@ -39,13 +69,33 @@ export function EnsPage() {
       </p>
 
       <Section label="Your names">
-        {signer ? <YourNames owner={signer.address} byName={byName} /> : <Empty kind="wallet" height={120}>Connect a wallet to see your .eth names.</Empty>}
+        {signer ? <YourNames owner={signer.address} /> : <Empty kind="wallet" height={120}>Connect a wallet to see your .eth names.</Empty>}
       </Section>
 
       <Section
         label="ENS agents"
-        actions={data && data.items.length > 0 ? <span className="t3 small">{fmt(data.counts.ok)} controlled · {fmt(data.counts.orphaned)} with nobody in control</span> : undefined}
+        actions={data && data.counts.ok + data.counts.orphaned > 0 ? <span className="t3 small">{fmt(data.counts.ok)} controlled · {fmt(data.counts.orphaned)} with nobody in control</span> : undefined}
       >
+        <div className="row wrap" style={{ gap: 8, marginBottom: 12 }}>
+          <input className="input" style={{ width: 200 }} placeholder="Filter by name" value={typed} onChange={(e) => setTyped(e.target.value)} aria-label="Filter by name" />
+          <div style={{ width: 220 }}>
+            <MultiSelect
+              options={STATES}
+              values={states}
+              onChange={(v) => setParam("status", v.length === 0 ? "all" : v.length === 1 && v[0] === "ok" ? "" : STATES.filter((s) => v.includes(s)).join(","))}
+              placeholder="Any status"
+              render={(s) => STATE_LABEL[s]}
+              floating
+            />
+          </div>
+          <div style={{ width: 160 }}>
+            <MultiSelect options={[...VERSIONS]} values={versions} onChange={(v) => setParam("version", v.length === 1 ? v[0].slice(-1) : "")} placeholder="Any ENS version" floating />
+          </div>
+          {data && asked === null && data.counts.orphaned > 0 && (
+            <button className="agent-link small" onClick={() => setParam("status", "all")}>Show the {fmt(data.counts.orphaned)} nobody controls</button>
+          )}
+          {filtered && data && <span className="hint" style={{ margin: 0 }}>{fmt(data.total)} {data.total === 1 ? "match" : "matches"}</span>}
+        </div>
         <div className="table-wrap">
           <table className="table clickable">
             <thead>
@@ -75,15 +125,18 @@ export function EnsPage() {
                   <td><EventDate timestamp={id.created?.timestamp} recent /></td>
                 </tr>
               ))}
-              {!data && status !== "error" && <SkeletonRows widths={[0, 40, 20, 15, 15, 30]} rows={8} />}
+              {!data && status === "loading" && <SkeletonRows widths={[0, 40, 20, 15, 15, 30]} rows={8} />}
               {!data && status === "error" && (
                 <tr className="is-static"><td colSpan={6}><Empty kind="offline">Can't reach the indexer - retrying every few seconds.</Empty></td></tr>
               )}
-              {data && data.items.length === 0 && (
-                <tr className="is-static"><td colSpan={6}><Empty>No ENS names are agents yet.</Empty></td></tr>
+              {data && data.total === 0 && (
+                <tr className="is-static"><td colSpan={6}><Empty kind={filtered ? "search" : "none"}>{filtered ? "Nothing matches these filters." : "No ENS names are agents yet."}</Empty></td></tr>
               )}
             </tbody>
           </table>
+        </div>
+        <div className="row" style={{ justifyContent: "flex-end", marginTop: 10 }}>
+          <Pager offset={page * PAGE_SIZE} limit={PAGE_SIZE} total={data?.total ?? 0} onChange={(o) => setPage(o / PAGE_SIZE)} />
         </div>
       </Section>
     </div>
@@ -91,9 +144,17 @@ export function EnsPage() {
 }
 
 /** The connected wallet's names: the ones with an agent link to it, the rest to the wizard. */
-function YourNames({ owner, byName }: { owner: Address; byName: Map<string, Agents["items"][number]> }) {
+function YourNames({ owner }: { owner: Address }) {
   const { navigate } = useApp();
   const [found, setFound] = useState<{ names: OwnedEnsName[]; more: boolean } | "failed" | null>(null);
+  // The live agent for each of these names, asked for by name: the list below is only a page.
+  const asked = found && found !== "failed" ? found.names.map((n) => n.name).join(",") : "";
+  const { data: theirs } = useLive(() => (asked ? api.ensAgents({ names: asked.split(","), state: ["ok"], limit: 200 }) : Promise.resolve(null)), [asked]);
+  const byName = useMemo(() => {
+    const out = new Map<string, Agents["items"][number]>();
+    for (const i of theirs?.items ?? []) if (!out.has(i.name)) out.set(i.name, i);
+    return out;
+  }, [theirs]);
   useEffect(() => {
     let cancelled = false;
     setFound(null);

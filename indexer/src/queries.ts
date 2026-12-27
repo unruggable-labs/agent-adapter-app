@@ -809,21 +809,41 @@ export function listCollectionTokens(c: ChainScope, raw: string, p: URLSearchPar
   };
 }
 
+const ENS_STATES = ["ok", "stranded", "wrapped", "reminted", "expired"] as const;
+
 /**
  * Every agent bound to an ENS name's token, a row a profile: the names somebody still controls
  * first, then the ones left behind (stranded, wrapped, re-minted, expired), each by name. What
  * the /ens page lists. A name with nothing bound to it isn't here.
+ *
+ * A page of them, narrowed by `state` (a comma list of states; none is every state), `version`
+ * (1 or 2, the ENS the bound token is on), `q` (part of the name) and `names` (a comma list of
+ * whole names: what the page asks to say which of a wallet's names have an agent). `total` is
+ * how many matched; `counts` is of every agent with a name, whatever was asked for.
  */
-export function ensAgents(all: ChainScope[]) {
+export function ensAgents(all: ChainScope[], p = new URLSearchParams()) {
+  const { limit, offset } = paging(p);
+  const none = { ok: 0, orphaned: 0, stranded: 0, wrapped: 0, reminted: 0, expired: 0 };
   const chain = all.find((c) => c.ens);
-  if (!chain?.ens) return { chain: null, items: [], counts: { ok: 0, orphaned: 0 } };
-  const items = chain.ens.read.named().flatMap((r) =>
+  if (!chain?.ens) return { chain: null, items: [], total: 0, offset, limit, counts: none };
+  const everyone = chain.ens.read.named().flatMap((r) =>
     listIdentities([chain], new URLSearchParams({ bound: r.contract, tokenId: r.tokenId, limit: "20" })).items.map((identity) => ({
       name: r.name!, version: r.version, state: r.state, current: r.current, identity,
     })),
   );
   // The sort is stable, so each half stays in name order.
-  items.sort((a, b) => Number(a.state !== "ok") - Number(b.state !== "ok"));
-  const ok = items.filter((i) => i.state === "ok").length;
-  return { chain: chain.slug, items, counts: { ok, orphaned: items.length - ok } };
+  everyone.sort((a, b) => Number(a.state !== "ok") - Number(b.state !== "ok"));
+  const counts = { ...none };
+  for (const i of everyone) {
+    counts[i.state]++;
+    if (i.state !== "ok") counts.orphaned++;
+  }
+  const list = (key: string) => p.get(key)?.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean) ?? [];
+  const states = list("state").filter((s) => (ENS_STATES as readonly string[]).includes(s));
+  const version = p.get("version") === "1" ? 1 : p.get("version") === "2" ? 2 : null;
+  const q = (p.get("q") ?? "").trim().toLowerCase();
+  const names = p.has("names") ? new Set(list("names")) : null;
+  const found = everyone.filter((i) =>
+    (states.length === 0 || states.includes(i.state)) && (version === null || i.version === version) && (!q || i.name.includes(q)) && (!names || names.has(i.name)));
+  return { chain: chain.slug, items: found.slice(offset, offset + limit), total: found.length, offset, limit, counts };
 }

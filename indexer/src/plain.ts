@@ -136,12 +136,12 @@ function collectionList(scope: Scope[]): string {
 const ENS_STATE: Record<string, string> = { ok: "", stranded: " (left behind by an ENSv2 migration)", wrapped: " (wrapped since, so nobody controls it)", reminted: " (the name has a new token)", expired: " (the name expired)" };
 
 function ensList(scope: Scope[]): string | null {
-  const found = ensAgents(scope);
+  const found = ensAgents(scope, new URLSearchParams({ limit: "200" }));
   if (!found.chain) return null;
   return page(
-    `<h1>ENS agents</h1><p>A .eth name can be an agent. Bind a name, set your agent profile, and build up your agent's reputation. ${plural(found.items.length, "agent")} on Ethereum, ${found.counts.orphaned} of them with nobody in control. Bind a name at ${link("/create?ens=", "the create page")}.</p>` +
-      `<ul>${found.items.slice(0, 200).map((i) => `<li>${link(`/identity/${i.identity.ubid}`, i.name)}${ENS_STATE[i.state] ?? ""}</li>`).join("")}</ul>` +
-      json("/api/ens"),
+    `<h1>ENS agents</h1><p>A .eth name can be an agent. Bind a name, set your agent profile, and build up your agent's reputation. ${plural(found.total, "agent")} on Ethereum, ${found.counts.orphaned} of them with nobody in control. Bind a name at ${link("/create?ens=", "the create page")}.</p>` +
+      `<ul>${found.items.map((i) => `<li>${link(`/identity/${i.identity.ubid}`, i.name)}${ENS_STATE[i.state] ?? ""}</li>`).join("")}</ul>` +
+      json("/api/ens?limit=25&offset=0"),
   );
 }
 
@@ -209,7 +209,7 @@ ${api("identity/<ubid>", "one profile: name, card, what it's bound to and who ho
 ${api("history/<ubid>", "every event behind a profile, in order: the newest 1,000. `limit` for fewer, `offset` to step back from the newest.")}
 ${api("attestations?ubid=<ubid>&limit=25", "the statements made about a profile, newest first.")}
 ${api("attestation/<id>", "one statement, with the fields its id is computed from.")}
-${api("ens", "every agent bound to an ENS name's token, on Ethereum: `items` of `name`, `state` and the `identity`, the names somebody still controls first.")}
+${api("ens", "every agent bound to an ENS name's token, on Ethereum: a page of `items` (`name`, `state`, the `identity`), the names somebody still controls first. `?state=ok,stranded,wrapped,reminted,expired`, `?version=1|2`, `?q=` (part of the name), `?names=a.eth,b.eth`, `?limit=&offset=`. `total` is the matches; `counts` is of them all.")}
 ${api("ens/<name>", "an ENS name's agent, on Ethereum: `identity` is the profile to open, `tokens` is every token of the name something was bound to and whether anyone still controls it (`state`: ok, stranded, wrapped, reminted, expired), `current` is the token the name is on now.")}
 ${api("ens-names/<address>", "the .eth names an address holds, from enswhois, each with `where` it lives (ENSv2, ENSv1, ENSv1 wrapped, or null for a name with no token). A list to pick from: check a name on the chain before binding it.")}
 ${api("manifest/<tokenContract>/<tokenId>", "the manifest of an agent bound to an ENS name's token, built from the name's text records: name, description, image, services. What such an agent's URI points at.")}

@@ -409,7 +409,14 @@ describe("a chain with ENS names", () => {
       const listed = (await both("ens")).body;
       expect(listed).toMatchObject({ chain: "mainnet", counts: { ok: 0, orphaned: 1 }, items: [{ name: "alpha.eth", version: 1, state: "stranded", identity: { ubid } }] });
       expect(listed.items).toHaveLength(1);
-      expect(JSON.parse((await handleApi([{ slug: "sepolia" } as unknown as ApiChain], "ens")).body)).toEqual({ chain: null, items: [], counts: { ok: 0, orphaned: 0 } });
+      expect(listed).toMatchObject({ total: 1, offset: 0, limit: 25, counts: { stranded: 1, expired: 0 } });
+      // Narrowed: by state, by the ENS the token is on, by part of the name, by whole names. The counts stay of them all.
+      for (const [query, total] of [["state=ok", 0], ["state=stranded,expired", 1], ["state=nonsense", 1], ["version=1", 1], ["version=2", 0], ["q=LPH", 1], ["q=beta", 0], ["names=alpha.eth,beta.eth", 1], ["names=beta.eth", 0], ["names=", 0], ["offset=1", 1]] as const) {
+        const got = (await both(`ens?${query}`)).body;
+        expect([query, got.total, got.items.length]).toEqual([query, total, query === "offset=1" ? 0 : total]);
+        expect(got.counts).toEqual(listed.counts);
+      }
+      expect(JSON.parse((await handleApi([{ slug: "sepolia" } as unknown as ApiChain], "ens")).body)).toEqual({ chain: null, items: [], total: 0, offset: 0, limit: 25, counts: { ok: 0, orphaned: 0, stranded: 0, wrapped: 0, reminted: 0, expired: 0 } });
       expect((await both("ens/a..b")).status).toBe(400);
       expect((await both(`manifest/${token.contract}/${token.tokenId}`)).body.name).toBe("Alpha.eth");
       for (const chain of [runtime, file]) {

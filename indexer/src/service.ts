@@ -186,7 +186,7 @@ export async function handleApi(all: ApiChain[], subpath: string): Promise<ApiRe
     if (!row?.manifest) return { status: 404, body: toJson({ error: "not found" }) };
     return { status: 200, body: toJson(row.manifest), headers: { "cache-control": "public, s-maxage=300, stale-while-revalidate=86400" } };
   }
-  if (head === "ens" && !arg) return { status: 200, body: toJson(ensAgents(all)) };
+  if (head === "ens" && !arg) return { status: 200, body: toJson(ensAgents(all, params)) };
   if (head === "ens" && arg) {
     const found = ensName(all, arg);
     if (!found) return { status: 400, body: toJson({ error: "not an ENS name", name: arg }) };

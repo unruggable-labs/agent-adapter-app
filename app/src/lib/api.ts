@@ -368,6 +368,10 @@ function qs(params: object): string {
   return `?${p.toString()}`;
 }
 
+export type EnsState = NonNullable<Identity["ens"]>["state"];
+/** The list of ENS agents, narrowed: no `state` is every state; `names` is whole names. */
+export type EnsAgentsQuery = { limit?: number; offset?: number; state?: EnsState[]; version?: 1 | 2; q?: string; names?: string[] };
+
 // ---- stats (see indexer/src/stats.ts)
 export type StatsBucket = "day" | "week" | "month";
 export type StatsMetric = "identities" | "registrations" | "claims" | "attestations" | "revocations" | "attesters" | "wallets" | "active" | "references" | "projects" | "users" | "activeUsers";
@@ -475,7 +479,8 @@ export const api = {
       verified: boolean;
     } | null>(`/wallet/${address}`),
   /** Every agent bound to an ENS name's token, the names somebody still controls first. */
-  ensAgents: () => get<{ chain: string | null; items: { name: string; version: 1 | 2; state: NonNullable<Identity["ens"]>["state"]; identity: Identity }[]; counts: { ok: number; orphaned: number } }>("/ens"),
+  ensAgents: (query: EnsAgentsQuery = {}) =>
+    get<Page<{ name: string; version: 1 | 2; state: EnsState; identity: Identity }> & { chain: string | null; counts: Record<EnsState | "orphaned", number> }>(`/ens${qs(query)}`),
   /** The .eth names an address holds (the indexer asks enswhois): the wizard's list to pick from. */
   ensNames: (address: string) => get<{ names: { name: string; where: "ENSv2" | "ENSv1" | "ENSv1, wrapped" | null }[]; more: boolean }>(`/ens-names/${address}`),
   /** Tell the indexer a name's records were just written, so it reads them again now and not at its next round. Best effort. */
