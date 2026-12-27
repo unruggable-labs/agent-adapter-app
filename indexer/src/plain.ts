@@ -139,7 +139,7 @@ function ensList(scope: Scope[]): string | null {
   const found = ensAgents(scope);
   if (!found.chain) return null;
   return page(
-    `<h1>Agents bound to ENS names</h1><p>A .eth name can be an agent. Bind a name, set your agent profile, and build up your agent's reputation. ${plural(found.items.length, "agent")} on Ethereum, ${found.counts.orphaned} of them with nobody in control. Bind a name at ${link("/create?ens=", "the create page")}.</p>` +
+    `<h1>ENS agents</h1><p>A .eth name can be an agent. Bind a name, set your agent profile, and build up your agent's reputation. ${plural(found.items.length, "agent")} on Ethereum, ${found.counts.orphaned} of them with nobody in control. Bind a name at ${link("/create?ens=", "the create page")}.</p>` +
       `<ul>${found.items.slice(0, 200).map((i) => `<li>${link(`/identity/${i.identity.ubid}`, i.name)}${ENS_STATE[i.state] ?? ""}</li>`).join("")}</ul>` +
       json("/api/ens"),
   );

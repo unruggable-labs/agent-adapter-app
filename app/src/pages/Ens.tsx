@@ -43,7 +43,7 @@ export function EnsPage() {
       </Section>
 
       <Section
-        label="Agents with ENS names"
+        label="ENS agents"
         actions={data && data.items.length > 0 ? <span className="t3 small">{fmt(data.counts.ok)} controlled · {fmt(data.counts.orphaned)} with nobody in control</span> : undefined}
       >
         <div className="table-wrap">
@@ -80,7 +80,7 @@ export function EnsPage() {
                 <tr className="is-static"><td colSpan={6}><Empty kind="offline">Can't reach the indexer - retrying every few seconds.</Empty></td></tr>
               )}
               {data && data.items.length === 0 && (
-                <tr className="is-static"><td colSpan={6}><Empty>No agents are bound to ENS names yet.</Empty></td></tr>
+                <tr className="is-static"><td colSpan={6}><Empty>No ENS names are agents yet.</Empty></td></tr>
               )}
             </tbody>
           </table>

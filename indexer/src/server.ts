@@ -611,8 +611,8 @@ export function startServer(chains: ServedChain[], port: number, opts: ServerOpt
       }
       if (url.pathname === "/ens" && scope.some((c) => c.ens)) {
         return send(200, "text/html", withMeta(html, {
-          title: "Agents with ENS names · Adapterscan",
-          description: `Agents bound to .eth names on Ethereum: the profile travels with the name. Bind yours, or look one up. ${TAGLINE}`,
+          title: "ENS agents · Adapterscan",
+          description: `.eth names that are agents, on Ethereum. Bind yours, or look one up. ${TAGLINE}`,
           url: pageUrl,
           image: `${origin}/og/default.png`,
         }));
