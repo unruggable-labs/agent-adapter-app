@@ -80,9 +80,7 @@ docs.adapterscan.com {
 # ens8004.xyz, which registered agents against ENS names before Adapterscan did (indexer/src/ens.ts).
 # Agents it registered carry https://ens8004.xyz/api/manifest/<tokenContract>/<tokenId> on-chain as
 # their URI, so that path is served for good, by the hub, with the JSON it always had. Everything
-# else it had is a page here now. Apply with the cutover in README.md ("Retiring ens8004.xyz"):
-# until then the box's Caddyfile still has ens8004's own block for these names, and two blocks
-# for one name don't validate.
+# else it had is a page here now (README.md, "ens8004.xyz").
 ens8004.xyz, www.ens8004.xyz {
 	encode gzip zstd
 	handle /api/manifest/* {

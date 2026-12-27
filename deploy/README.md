@@ -92,39 +92,26 @@ While the hub starts the mainnet sites show the plain shell (Caddy's `handle_err
 at most. To go back: disable the hub, re-enable the two units, restore the previous Caddyfile
 (`/etc/caddy/Caddyfile.bak.*`).
 
-## Retiring ens8004.xyz (once, needs sudo)
+## ens8004.xyz (retired 27 Dec 2026)
 
 ens8004.xyz was a separate app on this box (`/srv/ens8004`, the `ens8004` unit on port 3001,
 repo `unruggable-labs/ens-adapter-8004`). What it did is in Adapterscan now: the wizard binds ENS
 names, profiles say when a name's token has been left behind, and the hub serves the manifests
-(`indexer/src/ens.ts`). Two things of it have to keep working: the manifest URLs its agents carry
-on-chain, and links to `/agents/<name>`. `deploy/Caddyfile.adapter` has the block that does both.
+(`indexer/src/ens.ts`). Two things of it keep working, from the `ens8004.xyz` block in
+`deploy/Caddyfile.adapter`: the manifest URLs its agents carry on-chain
+(`/api/manifest/<tokenContract>/<tokenId>`, served by the hub - never remove that) and links to
+`/agents/<name>`. Every other path redirects to adapterscan.com.
 
-Before: the hub is deployed with this code, and has read the names. Check a few manifests
-against the old app while both are up, and that the worker is through its first pass:
+What the cutover did: before it, every ENS-bound agent's manifest on adapterscan.com was diffed
+against ens8004.xyz's (identical, bar the ENSv2 tokens the old app never served). Then ens8004's
+own Caddy blocks (`ens8004.xyz` and its `178-105-235-22.sslip.io` fallback) were removed from the
+top of `/etc/caddy/Caddyfile` and ours installed, the `ens8004` unit was stopped and disabled,
+`ENSWHOIS_API_KEY` was put in `/etc/adapter.env`, and the old repo's Deploy workflow was disabled
+(a deploy from there would start the old app again).
 
-```bash
-T=0x57f1887a8bf19b14fc0df6fd9b2acc9af147ea85/107328901699101877549721854847554213171715851858477817684842555170872565097901
-diff <(curl -s https://ens8004.xyz/api/manifest/$T) <(curl -s https://adapterscan.com/api/manifest/$T) && echo same
-sqlite3 /srv/adapter/indexer/data/mainnet.sqlite "SELECT COUNT(*), SUM(name IS NULL) FROM ens_names"
-```
-
-Then:
-
-1. Remove ens8004's own `ens8004.xyz, www.ens8004.xyz { … }` block (and its
-   `178-105-235-22.sslip.io` fallback) from the top of `/etc/caddy/Caddyfile`. They are above the
-   adapterscan marker, so `setup.sh` leaves them alone, and Caddy won't take two blocks for a name.
-2. Put our block in and reload: run the "5/6 caddy site block" step of `deploy/setup.sh` (it
-   validates before it installs, and keeps a `.bak`).
-3. `sudo systemctl disable --now ens8004`. Its unit read `/etc/adapter.env` for `MAINNET_RPC_URL`;
-   nothing reads that file on its behalf any more.
-4. Move `ENSWHOIS_API_KEY` from `/etc/ens8004.env` to `/etc/adapter.env` and restart
-   `adapter-indexer@hub`. Without it enswhois allows 5 lookups a minute, which the worker stays under.
-5. In the old repo, switch off its deploy workflow (a push there would build and start it again),
-   and say in its README where it went.
-
-To go back: restore the `.bak` Caddyfile, `sudo systemctl enable --now ens8004`, reload Caddy.
-Its Postgres database and `/srv/ens8004` are left in place until you remove them.
+Left in place until someone removes them: `/srv/ens8004`, `/etc/ens8004.env`, the unit file and
+its Postgres database. To go back: restore `/etc/caddy/Caddyfile.bak.1798374238`, reload Caddy,
+`sudo systemctl enable --now ens8004`.
 
 ## Mainnet
 

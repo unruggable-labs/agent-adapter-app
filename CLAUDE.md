@@ -95,7 +95,8 @@ tooltips kept to the fewest sentences that do the job.
 ## Deploy
 
 A deploy is started by hand: run the Deploy workflow on `main` (a push only runs the checks).
-It goes GitHub Action → Hetzner box shared with ens8004.xyz (a CX33: 4 vCPU, 8 GB) →
+It goes GitHub Action → Hetzner box (a CX33: 4 vCPU, 8 GB; it was ens8004.xyz's, an app retired
+into this one on 27 Dec 2026 - the hub still serves its manifest URLs, see deploy/README.md) →
 systemd `adapter-indexer@<instance>` (on its port + 100) and `adapter-api@<instance>` (the
 public port) + Caddy. The deploy builds the app beside the live one and swaps it in, restarts
 each indexer (the API serving meanwhile) and then its API, and each must answer `/api/ready`
