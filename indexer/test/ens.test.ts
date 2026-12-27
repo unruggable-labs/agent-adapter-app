@@ -1,8 +1,8 @@
 import { DatabaseSync } from "node:sqlite";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { decodeFunctionData, encodeAbiParameters, encodeFunctionResult, hexToBytes, parseAbi, type Address, type Hex } from "viem";
 import { labelhash, namehash } from "viem/ens";
 import {
@@ -19,6 +19,10 @@ import { startServer } from "../src/server.js";
 import { ensLanding, handleApi, type ApiChain } from "../src/service.js";
 import { computeUbid, Standard } from "../src/ubid.js";
 import { setFreshnessInterval } from "../src/statements.js";
+
+// The server serves the built app's HTML from here. A stand-in, so the page test below doesn't
+// depend on the app having been built (the checks run the indexer's tests without it).
+const appDist = vi.hoisted(() => (process.env.APP_DIST = `${process.env.TMPDIR ?? "/tmp"}/adapter-ens-test-app-${process.pid}`));
 
 const address = (n: number) => `0x${n.toString(16).padStart(40, "0")}` as Address;
 const ALICE = address(0xa11ce);
@@ -418,8 +422,11 @@ describe("a chain with ENS names", () => {
       expect((await fetch(`${at}/api/ens/a..b`)).headers.get("etag")).toBeNull();
 
       // A page is kept the same way, and comes back the same.
+      mkdirSync(appDist, { recursive: true });
+      writeFileSync(join(appDist, "index.html"), "<!doctype html><html><head><title>Adapterscan</title></head><body><div id=\"root\"></div></body></html>");
       const page = await (await fetch(`${at}/ens`)).text();
-      expect(page).toContain("<");
+      rmSync(appDist, { recursive: true, force: true });
+      expect(page).toContain("<title>");
       expect(await (await fetch(`${at}/ens`)).text()).toBe(page);
 
       // Given to the indexer, the name is read again at the next round though nothing else is due.
