@@ -197,7 +197,7 @@ function RevokeButton({ a }: { a: AttestationView }) {
         setBusy(true);
         const r = await sendTx(signer, a.chain, adapter, adapterAbi, "revoke", [a.attestationId]);
         toast(r.message);
-        await settle(refresh);
+        await settle(refresh, r);
         setBusy(false);
       }}
     >

@@ -8,6 +8,8 @@ import { wagmiConfig } from "./wagmi";
 export interface TxResult {
   ok: boolean;
   message: string;
+  /** Where a confirmed transaction landed: what `settle` waits for the indexer to reach. */
+  mined?: { chain: NetworkId; block: bigint };
 }
 
 /**
@@ -54,7 +56,7 @@ export async function sendTx(
     }
     const receipt = await client.waitForTransactionReceipt({ hash });
     return receipt.status === "success"
-      ? { ok: true, message: `Confirmed in block ${receipt.blockNumber}` }
+      ? { ok: true, message: `Confirmed in block ${receipt.blockNumber}`, mined: { chain, block: receipt.blockNumber } }
       : { ok: false, message: "Transaction reverted" };
   } catch (err) {
     return { ok: false, message: revertReason(err) };

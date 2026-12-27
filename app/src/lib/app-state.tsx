@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { Address } from "viem";
 import { useAccount } from "wagmi";
 import { api, type Overview } from "./api";
@@ -54,6 +54,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [overview, setOverview] = useState<Overview | null>(null);
   const [tick, setTick] = useState(0);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const settling = useSyncExternalStore(onSettling, () => settlingNow);
   const [status, setStatus] = useState<LoadStatus>("loading");
   const { address: connectedAddress } = useAccount();
 
@@ -135,7 +136,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }}
     >
       {children}
-      {toastMsg && <div className="toast fade-in">{toastMsg}</div>}
+      {toastMsg ? <div className="toast fade-in">{toastMsg}</div> : settling > 0 && <div className="toast">Confirmed. Waiting for it to show here - up to a minute.</div>}
     </Ctx.Provider>
   );
 }
@@ -168,8 +169,48 @@ export function useLive<T>(load: () => Promise<T> | null, deps: unknown[]): { da
   return { data: state.data, status: state.status, error: state.error };
 }
 
-/** Wait until the indexer has caught up with a just-mined write, then refresh app data. */
-export async function settle(refresh: () => Promise<void>, ms = 2600) {
-  await new Promise((r) => setTimeout(r, ms));
+// How many writes are waiting to show, for the note that says so (the provider renders it).
+let settlingNow = 0;
+const settlingHeard = new Set<() => void>();
+const onSettling = (heard: () => void) => {
+  settlingHeard.add(heard);
+  return () => void settlingHeard.delete(heard);
+};
+const setSettling = (by: number) => {
+  settlingNow += by;
+  for (const heard of settlingHeard) heard();
+};
+
+const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * Wait until the indexer has caught up with a just-mined write, then refresh app data. Given the
+ * write's result it waits for the chain's index to reach the block it landed in - the indexer
+ * looks at a chain about once a minute, so a fixed couple of seconds showed the page as it was
+ * before the write, with its button still there to press again. Whoever calls keeps its button
+ * busy until this returns. It gives up after two and a half minutes and refreshes anyway.
+ */
+export async function settle(refresh: () => Promise<void>, wrote?: { mined?: { chain: string; block: bigint } }) {
+  const mined = wrote?.mined;
+  if (!mined) {
+    await pause(2600);
+    return refresh();
+  }
+  setSettling(1);
+  try {
+    const until = Date.now() + 150_000;
+    await pause(1500);
+    while (Date.now() < until) {
+      const at = await api.overview().then((o) => o.chains?.find((c) => c.chain === mined.chain)?.syncedTo, () => undefined);
+      // An indexer that doesn't say how far it is: nothing to wait on.
+      if (at === undefined && Date.now() > until - 145_000) break;
+      if (at && BigInt(at) >= mined.block) break;
+      await pause(5000);
+    }
+    // The rows the API reads are written just after the block is folded.
+    await pause(1500);
+  } finally {
+    setSettling(-1);
+  }
   await refresh();
 }

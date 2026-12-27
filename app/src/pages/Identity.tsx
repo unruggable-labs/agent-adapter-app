@@ -505,7 +505,7 @@ function ConfirmBanner({ id }: { id: Identity }) {
           setBusy(true);
           const r = await sendTx(signer, id.chain, adapter, adapterAbi, "confirmAdditionalAccount", [id.ubid]);
           toast(r.message);
-          await settle(refresh);
+          await settle(refresh, r);
           setBusy(false);
         }}
       >
@@ -530,7 +530,7 @@ function WalletLinkBanner({ id }: { id: Identity }) {
     setBusy(true);
     const r = await sendTx(signer, id.chain, adapter!, adapterAbi, fn, args);
     toast(r.message);
-    if (r.ok) await settle(refresh);
+    if (r.ok) await settle(refresh, r);
     setBusy(false);
   }
 
@@ -570,7 +570,7 @@ function useAttest(id: Identity) {
     setBusy(true);
     const r = await sendTx(signer, id.chain, adapter, adapterAbi, "attest", [type, id.ubid, reference, data]);
     toast(r.ok ? `Attested - ${r.message}` : r.message);
-    if (r.ok) await settle(refresh);
+    if (r.ok) await settle(refresh, r);
     setBusy(false);
     return r.ok;
   }
@@ -815,7 +815,7 @@ function ManageForm({
     const r = await sendTx(signer, id.chain, adapter, adapterAbi, fn, args);
     toast(r.message);
     if (r.ok && label === "register") setRegistered(true);
-    if (r.ok) await settle(refresh);
+    if (r.ok) await settle(refresh, r);
     setBusy(null);
   }
 
@@ -935,7 +935,7 @@ function ManageForm({
                   setBusy("registry-wallet");
                   const r = await setRegistryWallet(signer, id.chain, adapter, BigInt(liveAgentId(id)!));
                   toast(r.message);
-                  if (r.ok) await settle(refresh);
+                  if (r.ok) await settle(refresh, r);
                   setBusy(null);
                 }}
               >

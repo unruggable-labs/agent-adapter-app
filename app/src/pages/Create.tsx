@@ -547,7 +547,7 @@ function WalletFlow({ chain, prefill }: { chain: NetworkId; prefill: Prefill | n
                   const r = await sendTx(signer, chain, adapter, adapterAbi, fn, [standard, bound, tokenId, uri.trim()]);
                   toast(r.ok ? r.message : revertReason(r.message));
                   if (r.ok) {
-                    await settle(refresh);
+                    await settle(refresh, r);
                     setDone(ubid);
                   }
                   setBusy(false);
