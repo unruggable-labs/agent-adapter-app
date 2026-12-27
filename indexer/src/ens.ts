@@ -23,7 +23,7 @@ import { Kept, statement } from "./statements.js";
  *  - stranded: a v1 name migrated to v2, and its v1 token went to the Graveyard for good;
  *  - wrapped: a v1 name was wrapped after it was bound, so its ERC-721 is held by the NameWrapper;
  *  - reminted: roles on a v2 name changed, which burns its token and mints the next id;
- *  - expired: the name lapsed, and ownerOf answers nobody.
+ *  - expired: the name lapsed, and ownerOf answers nobody (on v1, with nobody holding it on v2 either).
  *
  * All of it is read by a worker (EnsWorker) and kept in the chain's file (EnsStore); the API
  * answers from the file (SqlEns). No request reads the chain. A name costs one batched call a
@@ -543,10 +543,15 @@ export class EnsWorker {
 
     const holder = real(get("holder"));
     const currentId = get("currentId") as bigint | null;
+    // A v1 token nobody holds is not by itself a lapsed name. A migrated name is renewed on v2
+    // only, so its v1 expiry passes and then v1 answers nobody for it (the registrar for a token
+    // in the Graveyard, the wrapper for its own) though the name is alive on v2. A v1 token with
+    // no holder whose name has a v2 owner is stranded; it is expired only when v2 has nobody either.
+    const onV2 = version === 1 && labels.length === 1 && !!real(get("v2owner"));
     const state: EnsState =
       version === 2
         ? currentId !== null && currentId !== tokenId ? "reminted" : holder ? "ok" : "expired"
-        : !holder ? "expired" : holder === ENS_GRAVEYARD ? "stranded" : contract === ENS_BASE_REGISTRAR && holder === ENS_NAME_WRAPPER ? "wrapped" : "ok";
+        : !holder ? (onV2 ? "stranded" : "expired") : holder === ENS_GRAVEYARD ? "stranded" : contract === ENS_BASE_REGISTRAR && holder === ENS_NAME_WRAPPER ? "wrapped" : "ok";
 
     let current: EnsToken | null = null;
     if (state === "ok") current = { contract, tokenId: tokenId.toString(), standard: version === 2 ? 3 : contract === ENS_BASE_REGISTRAR ? 0 : 1, owner: holder! };

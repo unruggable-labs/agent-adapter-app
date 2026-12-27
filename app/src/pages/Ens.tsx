@@ -5,7 +5,7 @@ import { Avatar, Badge, Empty, EventDate, Section, SkeletonRows, Spinner, Status
 import { api } from "../lib/api";
 import { useApp, useLive } from "../lib/app-state";
 import { fmt } from "../lib/chain";
-import { ownedEnsNames, type OwnedEnsName } from "../lib/ens";
+import { ensWhoisUrl, ownedEnsNames, type OwnedEnsName } from "../lib/ens";
 
 type Agents = Awaited<ReturnType<typeof api.ensAgents>>;
 
@@ -64,7 +64,7 @@ export function EnsPage() {
                   <td>
                     <span className="row" style={{ gap: 8 }}>
                       <Avatar seed={id.ubid} image={id.image} size={28} />
-                      <b>{name}</b>
+                      <a className="agent-link" href={ensWhoisUrl(name)} target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()}><b>{name}</b></a>
                       <EnsStateBadge state={state} />
                     </span>
                   </td>
@@ -116,7 +116,7 @@ function YourNames({ owner, byName }: { owner: Address; byName: Map<string, Agen
           return (
             <div key={n.name} className="name-row is-static">
               <span className="row" style={{ gap: 8, minWidth: 0 }}>
-                <span className="name-row-name">{n.name}</span>
+                <a className="name-row-name agent-link" href={ensWhoisUrl(n.name)} target="_blank" rel="noopener noreferrer">{n.name}</a>
                 {n.where ? <Badge>{n.where}</Badge> : <Badge tone="warn" tip="An unwrapped subname on ENSv1 has no token behind it, so there's nothing to bind.">No token</Badge>}
               </span>
               {agent ? (

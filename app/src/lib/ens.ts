@@ -73,6 +73,11 @@ export function ownedEnsNames(owner: Address): Promise<{ names: OwnedEnsName[]; 
 }
 
 /** The ENS app's page for a name: where it is registered, renewed, migrated and wrapped. */
+/** A name's page on enswhois.com: who has it, its records, its history. Where a name we show links to. */
+export function ensWhoisUrl(name: string): string {
+  return `https://enswhois.com/name/${encodeURIComponent(name)}`;
+}
+
 export function ensAppUrl(name: string): string {
   return `https://app.ens.domains/${encodeURIComponent(name)}`;
 }

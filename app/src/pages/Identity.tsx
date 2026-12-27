@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { Hex } from "viem";
-import { Empty, EventDate, Ubid, Addr, AgentIds, Avatar, Badge, Callout, ProfileSkeleton, Section, Spinner, StandardBadge, Stat, StatusBadge, Tip, liveAgentId, supersededAgentIds } from "../components/ui";
+import { Empty, EventDate, Ubid, Addr, AgentIds, Avatar, Badge, Callout, ProfileSkeleton, Section, SkeletonRows, Spinner, StandardBadge, Stat, StatusBadge, Tip, liveAgentId, supersededAgentIds } from "../components/ui";
 import { adapterOf, api, NotFound, type HistoryEntry, type Identity } from "../lib/api";
 import { ChainTag } from "../components/chains";
 import { collectionPath } from "../components/collections";
@@ -357,28 +357,29 @@ function ControllerSection({ id }: { id: Identity }) {
 function HistoryPanel({ id }: { id: Identity }) {
   const { tick } = useApp();
   const [rows, setRows] = useState<HistoryEntry[] | null>(null);
-  const [error, setError] = useState(false);
+  // Failed fetches in a row. One is a blip the next tick retries, so it shows nothing; rows
+  // already here stay whatever happens.
+  const [failures, setFailures] = useState(0);
   const last = id.lastEvent ? `${id.lastEvent.blockNumber}:${id.lastEvent.logIndex}` : "";
 
   // Re-fetch when the identity's latest event moves, so a fresh transaction shows up here too.
   useEffect(() => {
     let cancelled = false;
-    api.history(id.ubid).then((h) => { if (!cancelled) { setRows(h); setError(false); } }).catch(() => !cancelled && setError(true));
+    api.history(id.ubid).then((h) => { if (!cancelled) { setRows(h); setFailures(0); } }).catch(() => !cancelled && setFailures((n) => n + 1));
     return () => {
       cancelled = true;
     };
   }, [id.ubid, last, id.reputation.stars, id.reputation.reviewCount ?? id.reputation.reviews.length, id.reputation.interactionCount ?? id.reputation.interactions.length, tick]);
 
-  if (error) return <Section label="History"><p className="t2 small" style={{ margin: 0 }}>Couldn't load the history.</p></Section>;
-  if (!rows) return <Section label="History"><Spinner /></Section>;
-  const newestFirst = [...rows].reverse();
+  if (!rows && failures >= 2) return <Section label="History"><Empty kind="offline">Can't load the history - retrying every few seconds.</Empty></Section>;
+  const newestFirst = rows ? [...rows].reverse() : [];
 
   return (
-    <Section label={`History · ${plural(rows.length, "event")}`}>
+    <Section label={rows ? `History · ${plural(rows.length, "event")}` : "History"}>
       <p className="t2 small" style={{ margin: "0 0 12px" }}>
         Every on-chain event that touched this identity, newest first.
       </p>
-      {rows.length === 0 ? (
+      {rows?.length === 0 ? (
         <Empty>Nothing has touched this identity yet.</Empty>
       ) : (
         <div className="table-scroll">
@@ -387,6 +388,7 @@ function HistoryPanel({ id }: { id: Identity }) {
               <tr><th className="td-right">Date / block</th><th>Event</th><th>By</th><th>What it did</th><th>Tx</th></tr>
             </thead>
             <tbody>
+              {!rows && <SkeletonRows widths={[60, 70, 60, 90, 60]} rows={6} />}
               {newestFirst.map((h) => {
                 const url = h.transactionHash ? explorerTxUrl(id.chain, h.transactionHash) : null;
                 return (

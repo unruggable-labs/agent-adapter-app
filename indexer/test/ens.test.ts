@@ -182,6 +182,28 @@ describe("the ENS worker", () => {
     expect(store.byToken(token.contract, token.tokenId)).toMatchObject({ state: "wrapped", current: { contract: ENS_NAME_WRAPPER, standard: 1, owner: ALICE } });
   });
 
+  it("calls a v1 token nobody holds stranded while its name lives on v2, and expired only when it doesn't", async () => {
+    // A migrated name is renewed on v2 alone: its v1 expiry passes and v1 stops answering for the
+    // token, in the registrar and in the wrapper alike. The name hasn't lapsed.
+    const w = world();
+    const registrar = w.v1("alpha", ENS_GRAVEYARD);
+    const wrapper = { contract: ENS_NAME_WRAPPER, tokenId: BigInt(namehash("alpha.eth")), standard: 1 };
+    w.owners.delete(`${ENS_BASE_REGISTRAR}:${registrar.tokenId}`);
+    const now = w.inV2(ENS_V2_ETH_REGISTRY, "alpha", BOB);
+    const { store, worker: ens } = worker(w);
+    await ens.round([registrar, wrapper]);
+    for (const token of [registrar, wrapper]) {
+      expect(store.byToken(token.contract, token.tokenId)).toMatchObject({
+        name: "alpha.eth", state: "stranded", holder: null, current: { contract: ENS_V2_ETH_REGISTRY, tokenId: now.tokenId.toString(), owner: BOB },
+      });
+    }
+    // Nobody on v2 either: that is a lapsed name.
+    const gone = w.v1("delta", ALICE);
+    w.owners.delete(`${ENS_BASE_REGISTRAR}:${gone.tokenId}`);
+    await ens.round([gone]);
+    expect(store.byToken(gone.contract, gone.tokenId)).toMatchObject({ state: "expired", current: null });
+  });
+
   it("reads a v2 name from the chain alone, and notices its token re-minted or lapsed", async () => {
     const w = world();
     const token = w.inV2(ENS_V2_ETH_REGISTRY, "beta", ALICE);

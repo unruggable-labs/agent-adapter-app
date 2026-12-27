@@ -3,7 +3,7 @@ import { Badge, Section } from "./ui";
 import { EnsRecords } from "./ens-records";
 import { useApp } from "../lib/app-state";
 import type { Identity } from "../lib/api";
-import { ensAppUrl } from "../lib/ens";
+import { ensWhoisUrl } from "../lib/ens";
 
 /**
  * What a profile says about the ENS name it is bound to (the indexer's ens.ts reads it).
@@ -49,7 +49,7 @@ export function EnsTag({ ens }: { ens: Ens }) {
   if (!ens.name) return null;
   return (
     <>
-      <a className="agent-link" href={ensAppUrl(ens.name)} target="_blank" rel="noopener noreferrer">{ens.name}</a>
+      <a className="agent-link" href={ensWhoisUrl(ens.name)} target="_blank" rel="noopener noreferrer">{ens.name}</a>
       {ens.state !== "ok" && <Badge tone="warn" tip={WHY[ens.state].tip}>{WHY[ens.state].badge}</Badge>}
     </>
   );
