@@ -189,6 +189,9 @@ describe("no background work goes unwatched", () => {
     const asked = await checkHealth([runtime], { ...opts, ownedNames: { lastOkAt: null, failures: 0, error: null } });
     expect(asked.checks.enswhois_names).toEqual({ status: "pass" });
     expect((await checkHealth([runtime], { ...opts, ownedNames: { lastOkAt: null, failures: 3, error: "enswhois answered 429" } })).checks.enswhois_names).toMatchObject({ status: "warn" });
+    // A key enswhois rejects is a warning on both: the asking goes on without it.
+    const rejected = { ...runtime, status: () => ({ ...runtime.status(), enswhois: { lastOkAt: 1, failures: 0, error: null, keyRejected: true } }), problems: () => [] };
+    expect((await checkHealth([rejected as never], { ...opts, ownedNames: { lastOkAt: 1, failures: 0, error: null, keyRejected: true } })).checks).toMatchObject({ enswhois_mainnet: { status: "warn" }, enswhois_names: { status: "warn" } });
     // None has run: each is "never", a failure for what the site needs and a warning for the rest.
     expect(b.checks.indexer_mainnet.status).toBe("fail");
     expect(b.checks.watcher_mainnet.status).toBe("warn");

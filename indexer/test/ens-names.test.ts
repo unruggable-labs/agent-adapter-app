@@ -58,6 +58,28 @@ describe("a wallet's ENS names", () => {
     expect(one).toMatchObject({ more: true });
   });
 
+  it("asks without the key when enswhois says the key is wrong, and says so", async () => {
+    const asked: (string | undefined)[] = [];
+    const ask = (async (_url: string, init?: { headers?: Record<string, string> }) => {
+      const key = init?.headers?.["x-api-key"];
+      asked.push(key);
+      return key ? new Response("{}", { status: 401 }) : new Response(JSON.stringify({ results: [{ name: "alpha.eth", registry: "ensv2" }], total: 60, page: 1, page_size: 25 }), { status: 200 });
+    }) as typeof fetch;
+    let now = 1_000_000;
+    const names = new OwnedNamesLookup({ apiKey: "wrong", fetch: ask, now: () => now });
+    // The answer is had all the same, one page of it, as for anyone without a key.
+    expect(await names.of(OWNER)).toEqual({ names: [{ name: "alpha.eth", where: "ENSv2" }], more: true });
+    expect(asked).toEqual(["wrong", undefined]);
+    expect(names.health).toMatchObject({ failures: 0, keyRejected: true });
+    // The key isn't tried on every question, only again after a while.
+    now += 61_000;
+    await names.of(OWNER);
+    expect(asked).toEqual(["wrong", undefined, undefined]);
+    now += 10 * 60_000;
+    await names.of(OWNER);
+    expect(asked.slice(3)).toEqual(["wrong", undefined]);
+  });
+
   it("keeps an answer for a minute, and neither keeps nor hides a failure", async () => {
     let now = 1_000_000;
     const w = enswhois([[{ name: "alpha.eth", registry: "ensv2" }]]);

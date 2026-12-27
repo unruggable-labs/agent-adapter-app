@@ -51,7 +51,7 @@ export interface ChainStatus {
   rpcBudget?: ReturnType<RpcBudget["snapshot"]>;
   enrichmentMode?: "off" | "events" | "bulk";
   /** How asking enswhois for names has gone (ens.ts), on the chain that asks it. */
-  enswhois?: LoopHealth;
+  enswhois?: LoopHealth & { keyRejected?: boolean };
 }
 
 export interface RuntimeOptions extends ChainInfo {

@@ -49,13 +49,14 @@ export interface HealthOptions {
   failed?: { slug: string; error: string }[];
   dataDir?: string;
   /** How looking up a wallet's ENS names has gone (ens-names.ts), on the site that does it. */
-  ownedNames?: { lastOkAt: number | null; failures: number; error: string | null };
+  ownedNames?: { lastOkAt: number | null; failures: number; error: string | null; keyRejected?: boolean };
   service: string;
   version: string;
   now?: () => number;
 }
 
 const POLL = JOBS.indexer;
+const KEY_REJECTED = "enswhois rejected ENSWHOIS_API_KEY: it is being asked without a key, at 5 requests a minute";
 /** The gateway cache is pruned every six hours, by the indexing process, which leaves a file to say so (gateway.ts). */
 const PRUNE = { passSeconds: 7 * 3600, maxAgeSeconds: 13 * 3600 };
 const CHECK_TIMEOUT_MS = 3_000;
@@ -144,13 +145,13 @@ export async function checkHealth(chains: ServedChain[], opts: HealthOptions): P
   // agents wait for their name and manifest; everything already read is served as it is.
   for (const c of chains) {
     const asked = c.status().enswhois;
-    if (asked) add(`enswhois_${c.slug}`, () => (asked.failures >= 3 ? { status: "warn", detail: `enswhois has failed the last ${asked.failures} lookups` } : { status: "pass" }));
+    if (asked) add(`enswhois_${c.slug}`, () => (asked.failures >= 3 ? { status: "warn", detail: `enswhois has failed the last ${asked.failures} lookups` } : asked.keyRejected ? { status: "warn", detail: KEY_REJECTED } : { status: "pass" }));
   }
 
   // enswhois again, asked by the API for the names a wallet holds (ens-names.ts): the wizard's
   // list to pick from. Without it the wizard still takes a typed name.
   const owned = opts.ownedNames;
-  if (owned) add("enswhois_names", () => (owned.failures >= 3 ? { status: "warn", detail: `enswhois has failed the last ${owned.failures} lookups of a wallet's names` } : { status: "pass" }));
+  if (owned) add("enswhois_names", () => (owned.failures >= 3 ? { status: "warn", detail: `enswhois has failed the last ${owned.failures} lookups of a wallet's names` } : owned.keyRejected ? { status: "warn", detail: KEY_REJECTED } : { status: "pass" }));
 
   // The tables lists are asked of. Without them a page can't be answered from the file.
   if (chains.some((c) => c.readModel)) add("tables", () => (chains.every((c) => !c.readModel || c.readModel.usable) ? { status: "pass" } : { status: "fail", detail: "the list tables are not built" }));

@@ -259,12 +259,50 @@ export interface EnsSource {
   calls(calls: Call[]): Promise<Answer[]>;
   /** The name whose namehash this is, from enswhois: a v1 token id is a hash, and hashes don't reverse. Null: not known. Throws when it can't be asked. */
   nameOfNode(node: Hex): Promise<string | null>;
+  /** enswhois said our key is wrong, and is being asked without it. */
+  keyRejected?: () => boolean;
   /** A name's records one by one, following an off-chain resolver's lookups, for the names whose records can't be read in the batch. */
   texts(name: string, keys: readonly string[]): Promise<(string | null)[]>;
 }
 
-export function ensSourceFor(client: PublicClient, apiKey = process.env.ENSWHOIS_API_KEY): EnsSource {
+/**
+ * enswhois, asked with our key. A key it says is wrong (401, 403) must not stop the asking: the
+ * same question goes again without one, at the five a minute anyone gets, and `keyRejected` says
+ * so for the health endpoint. The key is tried again every ten minutes, in case it was put right.
+ */
+export class Enswhois {
+  private rejectedAt: number | null = null;
+  constructor(
+    private readonly apiKey: string | undefined = process.env.ENSWHOIS_API_KEY,
+    private readonly ask: typeof fetch = fetch,
+    private readonly now: () => number = Date.now,
+  ) {}
+
+  get keyRejected(): boolean {
+    return this.rejectedAt !== null;
+  }
+
+  /** Whether the next question goes with a key that works, as far as we know. */
+  get keyed(): boolean {
+    return !!this.apiKey && !this.keyRejected;
+  }
+
+  async get(path: string): Promise<Response> {
+    const go = (key?: string) => this.ask(`${ENSWHOIS}${path}`, { headers: key ? { "x-api-key": key } : {}, signal: AbortSignal.timeout(10_000) });
+    if (!this.apiKey || (this.rejectedAt !== null && this.now() - this.rejectedAt < 10 * 60_000)) return go();
+    const res = await go(this.apiKey);
+    if (res.status !== 401 && res.status !== 403) {
+      this.rejectedAt = null;
+      return res;
+    }
+    this.rejectedAt = this.now();
+    return go();
+  }
+}
+
+export function ensSourceFor(client: PublicClient, enswhois = new Enswhois()): EnsSource {
   return {
+    keyRejected: () => enswhois.keyRejected,
     async calls(calls) {
       if (calls.length === 0) return [];
       const results = await client.multicall({ contracts: calls.map((c) => ({ abi: registryAbi, ...c })) as never, allowFailure: true, batchSize: 0 });
@@ -272,7 +310,7 @@ export function ensSourceFor(client: PublicClient, apiKey = process.env.ENSWHOIS
         r.status === "success" ? r.result : !contractAnswered(r.error) ? undefined : /0x556f1830|OffchainLookup/.test(String((r.error as Error)?.message)) ? OFFCHAIN : null);
     },
     async nameOfNode(node) {
-      const res = await fetch(`${ENSWHOIS}/lookup-namehash/${node}`, { headers: apiKey ? { "x-api-key": apiKey } : {}, signal: AbortSignal.timeout(10_000) });
+      const res = await enswhois.get(`/lookup-namehash/${node}`);
       if (res.status === 404) return null;
       if (!res.ok) throw new Error(`enswhois answered ${res.status}`);
       return ((await res.json()) as { name?: string | null }).name ?? null;
@@ -312,7 +350,7 @@ export class EnsWorker {
   /** The last round left tokens unread. Unknown at the start, so yes. */
   private behind = true;
   /** How asking enswhois has gone lately, for the health endpoint. */
-  readonly enswhois = { lastOkAt: null as number | null, failures: 0, error: null as string | null };
+  readonly enswhois = { lastOkAt: null as number | null, failures: 0, error: null as string | null, keyRejected: false };
 
   constructor(
     private readonly store: EnsStore,
@@ -441,7 +479,7 @@ export class EnsWorker {
       const node = contract === ENS_NAME_WRAPPER ? toHex(tokenId, { size: 32 }) : keccak256(concat([ETH_NODE, toHex(tokenId, { size: 32 })]));
       try {
         name = await this.source.nameOfNode(node);
-        Object.assign(this.enswhois, { lastOkAt: this.now(), failures: 0, error: null });
+        Object.assign(this.enswhois, { lastOkAt: this.now(), failures: 0, error: null, keyRejected: this.source.keyRejected?.() ?? false });
       } catch (e) {
         this.enswhois.failures++;
         this.enswhois.error = e instanceof Error ? e.message.split("\n")[0] : String(e);
