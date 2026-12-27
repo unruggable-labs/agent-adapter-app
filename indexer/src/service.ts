@@ -1,5 +1,6 @@
 import type { Address, Hex } from "viem";
 import type { DatabaseSync } from "node:sqlite";
+import { statement } from "./statements.js";
 import { addressView, attestationView, collectionView, ensAgents, findIdentity, listAttestations, listCollections, listCollectionTokens, listIdentities, search, viewOf, type ChainScope } from "./queries.js";
 import type { ChainStatus } from "./runtime.js";
 import { BUCKETS, METRICS, overview as statsOverview, projects as statsProjects, projectsCsv, series as statsSeries, windowFrom, type Bucket, type Metric, type ProjectRow } from "./stats.js";
@@ -52,6 +53,55 @@ export interface ApiResponse {
   type?: string;
   /** Headers this answer carries besides the usual ones. */
   headers?: Record<string, string>;
+}
+
+/**
+ * Stats answers, kept. Each is a count over the whole event log, a tenth of a second to a second
+ * and a half of this one thread, and the stats page asks for twenty-seven of them at a time, again
+ * every minute it is open: six seconds of work a look, during which nothing else was answered.
+ * The counts only change when the chain's log does, so an answer is kept while the log is as it
+ * was (its number of events and its last block: a new event adds, a reorg takes away) and for
+ * ten minutes at most, which is how long a block newly given its timestamp can go unseen.
+ *
+ * `staleMs` is for a running server (server.ts sets it): past keeping, an answer is still handed
+ * out once more while its replacement is worked out after the response, so the page never waits
+ * on the work. It is 0 for everything else - a test that adds an event and asks again gets the
+ * new count.
+ */
+export const statsKeeping = { freshMs: 10 * 60_000, staleMs: 0, most: 2_000 };
+const statsKept = new Map<string, { version: string; at: number; value: unknown; refreshing: boolean }>();
+const logVersion = (db: DatabaseSync): string => {
+  const r = statement(db, "SELECT COUNT(*) AS n, MAX(block_number) AS last FROM events").get() as { n: number; last: number | null };
+  return `${r.n}:${r.last}`;
+};
+function keptStats<T>(db: DatabaseSync, key: string, make: () => T): T {
+  const version = logVersion(db);
+  const now = Date.now();
+  const had = statsKept.get(key);
+  const put = () => {
+    const value = make();
+    // Oldest out first: a Map keeps the order things were put in.
+    statsKept.delete(key);
+    if (statsKept.size >= statsKeeping.most) statsKept.delete(statsKept.keys().next().value!);
+    statsKept.set(key, { version, at: Date.now(), value, refreshing: false });
+    return value;
+  };
+  if (!had) return put();
+  const age = now - had.at;
+  if (had.version === version && age < statsKeeping.freshMs) return had.value as T;
+  // Out of date. A running server hands it out once more and works out the new one afterwards.
+  if (statsKeeping.staleMs === 0 || age >= statsKeeping.freshMs + statsKeeping.staleMs) return put();
+  if (!had.refreshing) {
+    had.refreshing = true;
+    setImmediate(() => {
+      try {
+        put();
+      } catch {
+        had.refreshing = false;
+      }
+    });
+  }
+  return had.value as T;
 }
 
 /** A manifest older than this is asked to be read again when someone fetches it. */
@@ -242,7 +292,9 @@ export async function handleApi(all: ApiChain[], subpath: string): Promise<ApiRe
     if (!c.db) return { status: 503, body: toJson({ error: "stats need the event log; this indexer runs without one" }) };
     const db = c.db;
     const window = windowFrom(params);
-    if (arg === "overview") return { status: 200, body: toJson({ ...statsOverview(db, c.store, window), indexed: c.status(), generatedAt: Math.floor(Date.now() / 1000) }) };
+    // Kept until the chain has new events (see `keptStats`). CSV is a download, made each time.
+    const kept = <T,>(make: () => T): T => (params.get("format") === "csv" ? make() : keptStats(db, `${c.slug}|${arg}|${window.from}|${window.to}|${[...params].filter(([k]) => k !== "from" && k !== "to" && k !== "chain").sort().join("&")}`, make));
+    if (arg === "overview") return { status: 200, body: toJson({ ...kept(() => statsOverview(db, c.store, window)), indexed: c.status(), generatedAt: Math.floor(Date.now() / 1000) }) };
     if (arg === "series") {
       const metric = (params.get("metric") ?? "identities") as Metric;
       const bucket = (params.get("bucket") ?? "day") as Bucket;
@@ -250,11 +302,11 @@ export async function handleApi(all: ApiChain[], subpath: string): Promise<ApiRe
       if (!BUCKETS.includes(bucket)) return { status: 400, body: toJson({ error: "unknown bucket", buckets: BUCKETS }) };
       const projects = params.get("project")?.split(",").filter((a) => /^0x[0-9a-fA-F]{40}$/.test(a)) as Address[] | undefined;
       const by = params.get("by") === "type" ? ({ type: true } as const) : projects?.length ? { projects: projects.slice(0, 8) } : undefined;
-      return { status: 200, body: toJson(statsSeries(db, metric, bucket, window, by)) };
+      return { status: 200, body: toJson(kept(() => statsSeries(db, metric, bucket, window, by))) };
     }
     if (arg === "projects") {
       const limit = Math.min(500, Math.max(1, Number(params.get("limit")) || 50));
-      const page = statsProjects(db, c.store, c.views, {
+      const page = kept(() => statsProjects(db, c.store, c.views, {
         window,
         standard: params.get("standard")?.split(",").filter(Boolean),
         registration: (params.get("registration") as "registered" | "counterfactual" | null) ?? undefined,
@@ -264,7 +316,7 @@ export async function handleApi(all: ApiChain[], subpath: string): Promise<ApiRe
         dir: (params.get("dir") as "asc" | "desc" | null) ?? undefined,
         limit: params.get("format") === "csv" ? 10_000 : limit,
         offset: params.get("format") === "csv" ? 0 : Math.max(0, Number(params.get("offset")) || 0),
-      });
+      }));
       if (params.get("format") === "csv") return { status: 200, body: projectsCsv(page.items), type: "text/csv; charset=utf-8" };
       return { status: 200, body: toJson(page) };
     }

@@ -16,7 +16,7 @@ import type { ApiChain } from "./service.js";
 import { healthResponse } from "./health.js";
 import type { ProjectionStore } from "./projection.js";
 import { overview as statsOverview, series as statsSeries } from "./stats.js";
-import { ensLanding, handleApi, toJson } from "./service.js";
+import { ensLanding, handleApi, statsKeeping, toJson } from "./service.js";
 
 /** A wallet's .eth names, asked of enswhois with our key (ens-names.ts). One for the process: it keeps a minute's answers. */
 const ownedNames = new OwnedNamesLookup({ apiKey: process.env.ENSWHOIS_API_KEY });
@@ -129,6 +129,8 @@ export interface ServedChain extends ApiChain {
 }
 
 export function startServer(chains: ServedChain[], port: number, opts: ServerOptions = {}) {
+  // A server keeps handing out a stats answer while it works out the next one (service.ts).
+  statsKeeping.staleMs = 30 * 60_000;
   const startedAt = Date.now();
   for (const c of chains) c.start?.();
   /** The chains a request sees: its host's chain if the host is one's own site, else all of them. */

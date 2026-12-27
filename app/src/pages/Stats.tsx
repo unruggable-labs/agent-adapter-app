@@ -72,8 +72,15 @@ function readUrl() {
   };
 }
 
+/** The end of the window asked for: the next hour mark, in unix seconds. */
+const windowEnd = () => Math.ceil((Date.now() / 1000 + 1) / 3600) * 3600;
+
 export function StatsPage({ chains: offered, allChains = false }: { chains: NetworkId[]; allChains?: boolean }) {
-  const [now, setNow] = useState(() => Math.floor(Date.now() / 1000) + 1);
+  // The window ends at the next hour mark, so everyone looking asks for the same one and
+  // the indexer answers from what it has kept (service.ts keeps stats answers). `tick` asks again
+  // each minute: the same question, which costs nothing unless the chain has new events.
+  const [now, setNow] = useState(windowEnd);
+  const [tick, setTick] = useState(0);
   const initial = useMemo(readUrl, []);
   const [range, setRange] = useState<Range>(initial.range);
   const [bucketChoice, setBucketChoice] = useState<StatsBucket | "auto">(initial.bucket);
@@ -183,13 +190,16 @@ export function StatsPage({ chains: offered, allChains = false }: { chains: Netw
       // "All" starts at the first event any selected chain has. Learned from the first answer, then applied.
       const firsts = Object.values(loaded.overview).map((o) => o.totals.firstEvent).filter((t): t is number => t !== null);
       if (firsts.length) setFirstEvent(Math.min(...firsts));
-      refreshTimer = setTimeout(() => setNow(Math.floor(Date.now() / 1000) + 1), 30_000);
+      refreshTimer = setTimeout(() => {
+        setNow(windowEnd());
+        setTick((n) => n + 1);
+      }, 60_000);
     })();
     return () => {
       cancelled = true;
       clearTimeout(refreshTimer);
     };
-  }, [chains.join(","), bucket, from, now]);
+  }, [chains.join(","), bucket, from, now, tick]);
 
   // One identities series per compared project, from its own chain.
   useEffect(() => {
@@ -299,7 +309,7 @@ export function StatsPage({ chains: offered, allChains = false }: { chains: Netw
 
       {data && <div className="row wrap small t3" style={{ gap: 12, marginBottom: 14 }}>
         {Object.entries(data.overview).map(([chain, o]) => <span key={chain}>{NETWORKS[chain].label}: {o.indexed?.state ?? "indexed"}{o.indexed?.lastSyncAt != null && <> · synced <EventDate timestamp={o.indexed.lastSyncAt / 1000} /></>}{o.indexed?.syncedTo && <> · block {o.indexed.syncedTo}</>}</span>)}
-        <span>Refreshes 30 seconds after each completed load. Dates use UTC.</span>
+        <span>Refreshes every minute. Dates use UTC.</span>
       </div>}
       {allChains && (
         <div className="row wrap" style={{ gap: 6, marginBottom: 14 }}>

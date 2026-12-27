@@ -202,10 +202,12 @@ export function overview(db: DatabaseSync, store: StoreView, window: Window) {
   };
   const newProjects = (w: Window): number =>
     (db.prepare(`SELECT COUNT(*) AS v FROM (SELECT e.bound_address, MIN(b.timestamp) AS first FROM events e JOIN blocks b ON b.number = e.block_number WHERE e.bound_address IS NOT NULL AND e.event_name IN (${list(CREATING)}) GROUP BY e.bound_address) WHERE first >= ? AND first < ?`).get(w.from, w.to) as { v: number }).v;
-  const figures: Record<string, Figure> = {};
-  for (const metric of METRICS) figures[metric] = { value: count(metric, window), prior: count(metric, prior) };
-  figures.projects = { value: newProjects(window), prior: newProjects(prior) };
   const span = db.prepare("SELECT MIN(b.timestamp) AS first, MAX(b.timestamp) AS last FROM events e JOIN blocks b ON b.number = e.block_number").get() as { first: number | null; last: number | null };
+  // A window before the first event has nothing in it ("All" always has one before it): not asked, which halves the work.
+  const empty = (w: Window) => span.first === null || w.to <= span.first;
+  const figures: Record<string, Figure> = {};
+  for (const metric of METRICS) figures[metric] = { value: empty(window) ? 0 : count(metric, window), prior: empty(prior) ? 0 : count(metric, prior) };
+  figures.projects = { value: empty(window) ? 0 : newProjects(window), prior: empty(prior) ? 0 : newProjects(prior) };
   const unstamped = (db.prepare("SELECT COUNT(DISTINCT e.block_number) AS n FROM events e JOIN blocks b ON b.number = e.block_number WHERE b.timestamp IS NULL").get() as { n: number }).n;
   return {
     from: window.from,

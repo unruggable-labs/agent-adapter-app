@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Address, Hex, PublicClient } from "viem";
 import { EventLog, type StoredEvent } from "../src/eventlog.js";
 import { ProjectionStore } from "../src/projection.js";
+import { handleApi, statsKeeping, type ApiChain } from "../src/service.js";
 import { fill, overview, projects, projectsCsv, series, windowFrom } from "../src/stats.js";
 import { AttestationType, computeAttestationId, computeUbid, Standard } from "../src/ubid.js";
 import { ViewCache } from "../src/views.js";
@@ -107,6 +108,45 @@ describe("stats", () => {
     expect(o.figures.attesters).toEqual({ value: 2, prior: 0 });
     expect(o.figures.projects).toEqual({ value: 1, prior: 1 }); // OTHER is new in the window; PUNKS was new before it
     expect(o.totals).toMatchObject({ identities: 4, registered: 1, projects: 2, attestations: 2, events: 8, blocksWithoutTimestamp: 0 });
+  });
+
+  it("an overview before the first event asks nothing and says nothing", () => {
+    const { log, store } = world();
+    // "All" starts at the first event, so the window before it is always empty.
+    const first = T0 + 3600;
+    const o = overview(log.connection, store, { from: first, to: first + 30 * DAY });
+    expect(o.figures.identities).toEqual({ value: 4, prior: 0 });
+    expect(o.figures.attestations).toEqual({ value: 2, prior: 0 });
+    expect(o.figures.projects).toEqual({ value: 2, prior: 0 });
+    expect(overview(log.connection, store, { from: first - 9 * DAY, to: first }).figures.identities).toEqual({ value: 0, prior: 0 });
+  });
+
+  it("the API keeps a stats answer until the log changes, and a server hands out the old one while it makes the new", async () => {
+    const { log, store, views } = world();
+    const chain = { slug: "local", store, views, db: log.connection, status: () => ({}) } as unknown as ApiChain;
+    const path = `stats/series?metric=identities&bucket=day&from=${T0}&to=${T0 + 10 * DAY}`;
+    const total = async () => (JSON.parse((await handleApi([chain], path)).body) as { series: { points: { v: number }[] }[] }).series[0].points.reduce((n, p) => n + p.v, 0);
+    const another = (block: number, tokenId: bigint) => {
+      const ev: StoredEvent = { blockNumber: BigInt(block), logIndex: 0, blockHash: h(block), blockTimestamp: T0 + 5 * DAY, eventName: "CounterfactualAgentRegistered",
+        args: { ubid: computeUbid(CHAIN, ADAPTER, Standard.ERC721, OTHER, tokenId), boundAddress: OTHER, tokenId, standard: Standard.ERC721, emitter: BOB, agentURI: null, metadata: [] } };
+      log.append([ev], { number: BigInt(block), hash: h(block), timestamp: T0 + 5 * DAY });
+    };
+    expect(await total()).toBe(4);
+    another(100, 50n);
+    // A new event: asked again, the count is the new one.
+    expect(await total()).toBe(5);
+    // A running server: the old answer once more, and the new one is there straight after.
+    statsKeeping.staleMs = 60_000;
+    try {
+      another(101, 51n);
+      expect(await total()).toBe(5);
+      await new Promise((r) => setImmediate(r));
+      expect(await total()).toBe(6);
+      // CSV is made each time.
+      expect((await handleApi([chain], `stats/projects?format=csv&from=${T0}&to=${T0 + 10 * DAY}`)).type).toContain("text/csv");
+    } finally {
+      statsKeeping.staleMs = 0;
+    }
   });
 
   it("the projects table: counts from the log, reputation from the store, filters, sort, csv", () => {
