@@ -1,5 +1,6 @@
 import { labelhash, namehash, normalize, packetToBytes } from "viem/ens";
 import { encodeFunctionData, parseAbi, toHex, type Address, type Hex } from "viem";
+import { api } from "./api";
 import { clientFor, type NetworkId } from "./chain";
 
 /**
@@ -52,52 +53,23 @@ export interface OwnedEnsName {
   where: "ENSv2" | "ENSv1" | "ENSv1, wrapped" | null;
 }
 
-const ENSWHOIS = "https://api.enswhois.com";
-/** enswhois gives 25 names a page and an unnamed caller 5 requests a minute, so four pages is the most we ask. */
-const OWNED_PAGES = 4;
-
 /**
- * The .eth names a wallet holds, from enswhois, for the wizard to offer. It is a list to pick
- * from and nothing more: the picked name is looked up on the chain like a typed one
- * (resolveEnsName), so a stale row can't bind the wrong token. Throws when enswhois can't be
- * asked; the wizard falls back to typing.
+ * The .eth names a wallet holds, for the wizard to offer. Our API asks enswhois (with our key).
+ * It is a list to pick from and nothing more: the picked name is looked up on the chain like a
+ * typed one (resolveEnsName), so a stale row can't bind the wrong token. Rejects when the list
+ * can't be had; the wizard falls back to typing. Asked once a wallet a page load, and a failure
+ * is forgotten so it can be asked again.
  */
 const owned = new Map<string, Promise<{ names: OwnedEnsName[]; more: boolean }>>();
-
-/** Asked once a wallet a page load (enswhois counts every request); a failure is forgotten, so it can be asked again. */
 export function ownedEnsNames(owner: Address): Promise<{ names: OwnedEnsName[]; more: boolean }> {
   const key = owner.toLowerCase();
   let asked = owned.get(key);
   if (!asked) {
-    asked = askOwnedEnsNames(owner);
+    asked = api.ensNames(key);
     owned.set(key, asked);
     asked.catch(() => owned.delete(key));
   }
   return asked;
-}
-
-async function askOwnedEnsNames(owner: Address): Promise<{ names: OwnedEnsName[]; more: boolean }> {
-  type Row = { name: string | null; registry?: string; ownership?: { is_wrapped?: boolean } };
-  const rows: Row[] = [];
-  let more = false;
-  for (let page = 1; page <= OWNED_PAGES; page++) {
-    const res = await fetch(`${ENSWHOIS}/address/${owner.toLowerCase()}/domains?page=${page}&include_expired=false`, { signal: AbortSignal.timeout(10_000) });
-    if (!res.ok) throw new Error(`enswhois answered ${res.status}`);
-    const json = (await res.json()) as { results?: Row[]; total?: number; page_size?: number };
-    rows.push(...(json.results ?? []));
-    const left = (json.total ?? 0) > page * (json.page_size ?? 25);
-    if (!left || !json.results?.length) break;
-    more = page === OWNED_PAGES;
-  }
-  const names = new Map<string, OwnedEnsName>();
-  for (const r of rows) {
-    const name = r.name?.toLowerCase();
-    if (!name || !name.endsWith(".eth") || names.has(name)) continue;
-    const where = r.registry === "ensv2" ? "ENSv2" : r.ownership?.is_wrapped ? "ENSv1, wrapped" : name.split(".").length === 2 ? "ENSv1" : null;
-    names.set(name, { name, where });
-  }
-  // The ones that can be bound first, then by name.
-  return { names: [...names.values()].sort((a, b) => Number(!a.where) - Number(!b.where) || a.name.localeCompare(b.name)), more };
 }
 
 /** The ENS app's page for a name: where it is registered, renewed, migrated and wrapped. */

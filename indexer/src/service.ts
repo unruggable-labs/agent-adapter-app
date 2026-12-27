@@ -17,6 +17,7 @@ import type { EnsRecord } from "./ens.js";
  *    attestations[?limit&offset&type&standard&attester&ubid&dir]
  *    collections[?limit&offset&q&sort=newest] · collection/<addr> (its tokens: identities?bound=<addr>)
  *    manifest/<tokenContract>/<tokenId> · ens/<name> · ens/<name>/changed (ENS names as controllers, ens.ts)
+ *    ens-names/<address> is answered by server.ts: it asks enswhois (ens-names.ts), and nothing here leaves the file
  *    attestation/<id> · stats/overview?from&to · stats/series?metric&bucket&from&to&by&project · stats/projects?...[&format=csv]
  *  `identities` and `attestations` answer a page: { items, total, offset, limit }, 25 rows unless
  *  `limit` says otherwise (at most 200). See queries.ts. They used to answer the whole registry

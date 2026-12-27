@@ -55,7 +55,9 @@ tooltips kept to the fewest sentences that do the job.
   ENSv2 migration, wrapped, reminted, expired) and the name's manifest from its text records, one
   batched call a name, into `ens_names`; `/api/manifest/<tokenContract>/<tokenId>` (what those
   agents' URIs point at, ens8004.xyz's paths included, for good), `/api/ens/<name>` and
-  `/agents/<name>` answer from it, and an identity's view carries `ens`. The app's side is
+  `/agents/<name>` answer from it, and an identity's view carries `ens`. `ens-names.ts` is the one
+  thing here asked of the outside by a request: `/api/ens-names/<address>`, a wallet's .eth names from
+  enswhois with our key, for the wizard's list. The app's side is
   `app/src/lib/ens.ts`: the wizard's "An ENS name" (`/create?ens=<name>`) works out the token and
   standard, and the name's records are written from the app (v1 and v2 resolvers take writes differently); `pictures.ts` keeps our own small WebP copy of every picture the worker
   reads (`data/pictures`, served at `/pic/<key>.webp`; the API hands out that path once it exists). No request and no page view reads the chain; `stats.ts` = usage over the event log's fact columns and block timestamps for

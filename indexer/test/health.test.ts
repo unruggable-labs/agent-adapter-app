@@ -184,6 +184,11 @@ describe("no background work goes unwatched", () => {
     expect(b.checks.enswhois_mainnet).toEqual({ status: "pass" });
     const failing = { ...runtime, status: () => ({ ...runtime.status(), enswhois: { lastOkAt: null, failures: 3, error: "enswhois answered 503" } }), problems: () => [] };
     expect((await checkHealth([failing as never], opts)).checks.enswhois_mainnet).toMatchObject({ status: "warn" });
+    // And enswhois as the API asks it, for a wallet's names: there only on the site that does.
+    expect(b.checks.enswhois_names).toBeUndefined();
+    const asked = await checkHealth([runtime], { ...opts, ownedNames: { lastOkAt: null, failures: 0, error: null } });
+    expect(asked.checks.enswhois_names).toEqual({ status: "pass" });
+    expect((await checkHealth([runtime], { ...opts, ownedNames: { lastOkAt: null, failures: 3, error: "enswhois answered 429" } })).checks.enswhois_names).toMatchObject({ status: "warn" });
     // None has run: each is "never", a failure for what the site needs and a warning for the rest.
     expect(b.checks.indexer_mainnet.status).toBe("fail");
     expect(b.checks.watcher_mainnet.status).toBe("warn");

@@ -471,6 +471,8 @@ export const api = {
       designation: { ubid: Hex } | null;
       verified: boolean;
     } | null>(`/wallet/${address}`),
+  /** The .eth names an address holds (the indexer asks enswhois): the wizard's list to pick from. */
+  ensNames: (address: string) => get<{ names: { name: string; where: "ENSv2" | "ENSv1" | "ENSv1, wrapped" | null }[]; more: boolean }>(`/ens-names/${address}`),
   /** Tell the indexer a name's records were just written, so it reads them again now and not at its next round. Best effort. */
   ensChanged: (name: string) => void get<unknown>(`/ens/${encodeURIComponent(name)}/changed`).catch(() => {}),
   /** Whether a cited transaction exists on this chain, as the indexer found it; null until it has checked. */

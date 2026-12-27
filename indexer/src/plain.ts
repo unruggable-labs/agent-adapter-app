@@ -197,6 +197,7 @@ ${api("history/<ubid>", "every event behind a profile, in order: the newest 1,00
 ${api("attestations?ubid=<ubid>&limit=25", "the statements made about a profile, newest first.")}
 ${api("attestation/<id>", "one statement, with the fields its id is computed from.")}
 ${api("ens/<name>", "an ENS name's agent, on Ethereum: `identity` is the profile to open, `tokens` is every token of the name something was bound to and whether anyone still controls it (`state`: ok, stranded, wrapped, reminted, expired), `current` is the token the name is on now.")}
+${api("ens-names/<address>", "the .eth names an address holds, from enswhois, each with `where` it lives (ENSv2, ENSv1, ENSv1 wrapped, or null for a name with no token). A list to pick from: check a name on the chain before binding it.")}
 ${api("manifest/<tokenContract>/<tokenId>", "the manifest of an agent bound to an ENS name's token, built from the name's text records: name, description, image, services. What such an agent's URI points at.")}
 
 ## Lists

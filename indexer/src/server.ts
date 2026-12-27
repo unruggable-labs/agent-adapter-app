@@ -7,6 +7,7 @@ import { isAddress, type Address, type Hex } from "viem";
 import { addressCard, collectionCard, defaultCard, identityCard, imageData, previewVersion, statsCard } from "./og.js";
 import { withMeta } from "./meta.js";
 import { llmsTxt, plainBody, withBody } from "./plain.js";
+import { OwnedNamesLookup } from "./ens-names.js";
 import { fetchContent } from "./gateway.js";
 import { readPicture } from "./pictures.js";
 import { limitClassOf, limitHeaders, RateLimiter } from "./ratelimit.js";
@@ -16,6 +17,9 @@ import { healthResponse } from "./health.js";
 import type { ProjectionStore } from "./projection.js";
 import { overview as statsOverview, series as statsSeries } from "./stats.js";
 import { ensLanding, handleApi, toJson } from "./service.js";
+
+/** A wallet's .eth names, asked of enswhois with our key (ens-names.ts). One for the process: it keeps a minute's answers. */
+const ownedNames = new OwnedNamesLookup({ apiKey: process.env.ENSWHOIS_API_KEY });
 
 const here = dirname(fileURLToPath(import.meta.url));
 const legacyUi = join(here, "..", "ui", "index.html");
@@ -170,6 +174,7 @@ export function startServer(chains: ServedChain[], port: number, opts: ServerOpt
       const seen = scopeFor(host);
       const { code, body } = await healthResponse(seen, req.headers.authorization, {
         token: process.env.HEALTH_TOKEN, failed: opts.failed, dataDir: opts.dataDir, version: VERSION,
+        ownedNames: seen.some((c) => c.ens) ? ownedNames.health : undefined,
         service: process.env.HEALTH_SERVICE ?? (seen.every((c) => c.testnet) ? "adapterscan-testnet" : "adapterscan"),
       });
       res.writeHead(code, { "content-type": "application/json", "cache-control": "no-store" });
@@ -226,6 +231,17 @@ export function startServer(chains: ServedChain[], port: number, opts: ServerOpt
     const onScope = scope.length === 1 ? ` on ${scope[0].label}` : "";
 
     try {
+      // ---- a wallet's .eth names, for the wizard's list: asked of enswhois (ens-names.ts), on the site that has Ethereum.
+      const named = /^\/api\/ens-names\/(0x[0-9a-fA-F]{40})\/?$/.exec(url.pathname);
+      if (named && scope.some((s) => s.ens)) {
+        const cors = { "access-control-allow-origin": "*", "access-control-expose-headers": "retry-after, ratelimit-limit, ratelimit-remaining, ratelimit-reset" };
+        try {
+          return send(200, "application/json", JSON.stringify(await ownedNames.of(named[1])), { ...cors, "cache-control": "private, max-age=60" });
+        } catch {
+          return send(502, "application/json", JSON.stringify({ error: "the names couldn't be looked up just now" }), cors);
+        }
+      }
+
       // ---- the API
       if (url.pathname.startsWith("/api/")) {
         const { status, body, type, headers } = await handleApi(scope, url.pathname.slice("/api/".length) + url.search);

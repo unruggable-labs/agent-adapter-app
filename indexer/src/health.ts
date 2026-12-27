@@ -48,6 +48,8 @@ export interface HealthOptions {
   /** Chains that could not start: each is a failed indexer. */
   failed?: { slug: string; error: string }[];
   dataDir?: string;
+  /** How looking up a wallet's ENS names has gone (ens-names.ts), on the site that does it. */
+  ownedNames?: { lastOkAt: number | null; failures: number; error: string | null };
   service: string;
   version: string;
   now?: () => number;
@@ -144,6 +146,11 @@ export async function checkHealth(chains: ServedChain[], opts: HealthOptions): P
     const asked = c.status().enswhois;
     if (asked) add(`enswhois_${c.slug}`, () => (asked.failures >= 3 ? { status: "warn", detail: `enswhois has failed the last ${asked.failures} lookups` } : { status: "pass" }));
   }
+
+  // enswhois again, asked by the API for the names a wallet holds (ens-names.ts): the wizard's
+  // list to pick from. Without it the wizard still takes a typed name.
+  const owned = opts.ownedNames;
+  if (owned) add("enswhois_names", () => (owned.failures >= 3 ? { status: "warn", detail: `enswhois has failed the last ${owned.failures} lookups of a wallet's names` } : { status: "pass" }));
 
   // The tables lists are asked of. Without them a page can't be answered from the file.
   if (chains.some((c) => c.readModel)) add("tables", () => (chains.every((c) => !c.readModel || c.readModel.usable) ? { status: "pass" } : { status: "fail", detail: "the list tables are not built" }));
