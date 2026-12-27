@@ -35,8 +35,7 @@ export function EnsPage() {
         </div>
       </div>
       <p className="page-sub">
-        A .eth name can be an agent's controller. The profile and its reviews belong to the name: sell it or transfer it and the agent goes with it.
-        This is what ens8004.xyz did. It lives here now.
+        A .eth name can be an agent. Bind a name, set your agent profile, and build up your agent's reputation.
       </p>
 
       <Section label="Your names">
