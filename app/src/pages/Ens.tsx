@@ -61,7 +61,7 @@ export function EnsPage() {
       <div className="page-head">
         <h1 className="page-title">ENS agents</h1>
         <div className="row">
-          <button className="btn btn-primary" onClick={() => navigate("/create?ens=")}>Bind an ENS name</button>
+          <button className="btn btn-primary" onClick={() => navigate("/create?ens=")}>Register an ENS agent</button>
         </div>
       </div>
       <p className="page-sub">
@@ -183,7 +183,7 @@ function YourNames({ owner }: { owner: Address }) {
               {agent ? (
                 <button className="btn btn-ghost btn-sm" onClick={() => navigate(`/identity/${agent.identity.ubid}`)}>View agent →</button>
               ) : n.where ? (
-                <button className="btn btn-sm" onClick={() => navigate(`/create?ens=${encodeURIComponent(n.name)}`)}>Bind</button>
+                <button className="btn btn-sm" onClick={() => navigate(`/create?ens=${encodeURIComponent(n.name)}`)}>Register as agent</button>
               ) : null}
             </div>
           );
