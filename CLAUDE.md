@@ -55,7 +55,8 @@ tooltips kept to the fewest sentences that do the job.
   ENSv2 migration, wrapped, reminted, expired) and the name's manifest from its text records, one
   batched call a name, into `ens_names`; `/api/manifest/<tokenContract>/<tokenId>` (what those
   agents' URIs point at, ens8004.xyz's paths included, for good), `/api/ens/<name>` and
-  `/agents/<name>` answer from it, and an identity's view carries `ens`. `ens-names.ts` is the one
+  `/agents/<name>` answer from it, an identity's view carries `ens`, and `/api/ens` lists every agent
+  bound to a name (the app's `/ens` page: the way into the wizard, your names, that list). `ens-names.ts` is the one
   thing here asked of the outside by a request: `/api/ens-names/<address>`, a wallet's .eth names from
   enswhois with our key, for the wizard's list. The app's side is
   `app/src/lib/ens.ts`: the wizard's "An ENS name" (`/create?ens=<name>`) works out the token and

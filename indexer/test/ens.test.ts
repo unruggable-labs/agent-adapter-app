@@ -297,6 +297,7 @@ describe("memory and file", () => {
       const asked = (ens: EnsRead) => ({
         tokens: tokens.map((t) => ens.byToken(t.contract, t.tokenId)),
         names: ["alpha.eth", "beta.eth", "nobody.eth"].map((n) => ens.byName(n).map((r) => r.tokenId).sort()),
+        named: ens.named().map((r) => `${r.name}:${r.contract}:${r.tokenId}`),
         is: [ENS_BASE_REGISTRAR, ENS_NAME_WRAPPER, ENS_V2_ETH_REGISTRY, address(0x1234)].map((a) => ens.isEns(a)),
         views: tokens.map((t) => ensViewOf(ens, t.contract, t.tokenId)),
       });
@@ -376,6 +377,11 @@ describe("a chain with ENS names", () => {
         expect((await both(`ens/${asked}`)).body).toMatchObject({ name: "alpha.eth", chain: "mainnet", identity: ubid, current: stranded.current, tokens: [{ state: "stranded", identities: [ubid] }] });
       }
       expect((await both("ens/nobody.eth")).body).toMatchObject({ name: "nobody.eth", identity: null, tokens: [] });
+      // The list of agents with names: the one profile bound to a name's token, and not the plain one.
+      const listed = (await both("ens")).body;
+      expect(listed).toMatchObject({ chain: "mainnet", counts: { ok: 0, orphaned: 1 }, items: [{ name: "alpha.eth", version: 1, state: "stranded", identity: { ubid } }] });
+      expect(listed.items).toHaveLength(1);
+      expect(JSON.parse((await handleApi([{ slug: "sepolia" } as unknown as ApiChain], "ens")).body)).toEqual({ chain: null, items: [], counts: { ok: 0, orphaned: 0 } });
       expect((await both("ens/a..b")).status).toBe(400);
       expect((await both(`manifest/${token.contract}/${token.tokenId}`)).body.name).toBe("Alpha.eth");
       for (const chain of [runtime, file]) {

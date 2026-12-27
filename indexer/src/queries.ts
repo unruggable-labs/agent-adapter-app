@@ -808,3 +808,22 @@ export function listCollectionTokens(c: ChainScope, raw: string, p: URLSearchPar
     total: ids.length, offset, limit, listing,
   };
 }
+
+/**
+ * Every agent bound to an ENS name's token, a row a profile: the names somebody still controls
+ * first, then the ones left behind (stranded, wrapped, re-minted, expired), each by name. What
+ * the /ens page lists. A name with nothing bound to it isn't here.
+ */
+export function ensAgents(all: ChainScope[]) {
+  const chain = all.find((c) => c.ens);
+  if (!chain?.ens) return { chain: null, items: [], counts: { ok: 0, orphaned: 0 } };
+  const items = chain.ens.read.named().flatMap((r) =>
+    listIdentities([chain], new URLSearchParams({ bound: r.contract, tokenId: r.tokenId, limit: "20" })).items.map((identity) => ({
+      name: r.name!, version: r.version, state: r.state, current: r.current, identity,
+    })),
+  );
+  // The sort is stable, so each half stays in name order.
+  items.sort((a, b) => Number(a.state !== "ok") - Number(b.state !== "ok"));
+  const ok = items.filter((i) => i.state === "ok").length;
+  return { chain: chain.slug, items, counts: { ok, orphaned: items.length - ok } };
+}

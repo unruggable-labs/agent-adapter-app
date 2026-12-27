@@ -407,6 +407,9 @@ input, textarea, select { font: inherit; color: inherit; }
 .name-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; text-align: left; padding: 9px 13px; font-size: 13px; }
 .name-row + .name-row { border-top: 1px solid var(--border); }
 .name-row:hover { background: var(--surface-2); }
+/* A row that is not itself a button: the ENS page's, which has its own on the right. */
+.name-row.is-static { padding: 7px 13px; }
+.name-row.is-static:hover { background: none; }
 .name-row.selected { background: var(--accent-bg); }
 .name-row-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
 

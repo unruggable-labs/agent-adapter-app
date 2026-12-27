@@ -1,6 +1,6 @@
 import type { Address, Hex } from "viem";
 import type { DatabaseSync } from "node:sqlite";
-import { addressView, attestationView, collectionView, findIdentity, listAttestations, listCollections, listCollectionTokens, listIdentities, search, viewOf, type ChainScope } from "./queries.js";
+import { addressView, attestationView, collectionView, ensAgents, findIdentity, listAttestations, listCollections, listCollectionTokens, listIdentities, search, viewOf, type ChainScope } from "./queries.js";
 import type { ChainStatus } from "./runtime.js";
 import { BUCKETS, METRICS, overview as statsOverview, projects as statsProjects, projectsCsv, series as statsSeries, windowFrom, type Bucket, type Metric, type ProjectRow } from "./stats.js";
 import { ATTESTATION_TYPE_NAMES } from "./ubid.js";
@@ -16,7 +16,7 @@ import type { EnsRecord } from "./ens.js";
  *    history/<ubid>[?limit&offset] · search?q= · address/<addr> · wallet/<addr> · txref/<hash>
  *    attestations[?limit&offset&type&standard&attester&ubid&dir]
  *    collections[?limit&offset&q&sort=newest] · collection/<addr> (its tokens: identities?bound=<addr>)
- *    manifest/<tokenContract>/<tokenId> · ens/<name> · ens/<name>/changed (ENS names as controllers, ens.ts)
+ *    manifest/<tokenContract>/<tokenId> · ens · ens/<name> · ens/<name>/changed (ENS names as controllers, ens.ts)
  *    ens-names/<address> is answered by server.ts: it asks enswhois (ens-names.ts), and nothing here leaves the file
  *    attestation/<id> · stats/overview?from&to · stats/series?metric&bucket&from&to&by&project · stats/projects?...[&format=csv]
  *  `identities` and `attestations` answer a page: { items, total, offset, limit }, 25 rows unless
@@ -140,6 +140,7 @@ export async function handleApi(all: ApiChain[], subpath: string): Promise<ApiRe
     if (!row?.manifest) return { status: 404, body: toJson({ error: "not found" }) };
     return { status: 200, body: toJson(row.manifest), headers: { "cache-control": "public, s-maxage=300, stale-while-revalidate=86400" } };
   }
+  if (head === "ens" && !arg) return { status: 200, body: toJson(ensAgents(all)) };
   if (head === "ens" && arg) {
     const found = ensName(all, arg);
     if (!found) return { status: 400, body: toJson({ error: "not an ENS name", name: arg }) };

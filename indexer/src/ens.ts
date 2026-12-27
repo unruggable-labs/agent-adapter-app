@@ -82,6 +82,8 @@ export interface EnsRead {
   byToken(contract: Address, tokenId: bigint | string): EnsRecord | null;
   /** Every token read for a name: the one it is on now, and any it left behind. */
   byName(name: string): EnsRecord[];
+  /** Every token a name is known for, by name. What the list of ENS agents is made from. */
+  named(): EnsRecord[];
   /** Whether a contract's tokens are ENS names: the two v1 contracts, the .eth registry, a subregistry the worker has verified. */
   isEns(contract: Address): boolean;
 }
@@ -172,6 +174,11 @@ export class SqlEns implements EnsRead {
     return this.names.get(name, () => (statement(this.db, "SELECT row FROM ens_names WHERE name = ? ORDER BY at DESC").all(name) as { row: string }[]).map((r) => JSON.parse(r.row) as EnsRecord));
   }
 
+  named(): EnsRecord[] {
+    if (!this.ready()) return [];
+    return this.names.get("", () => (statement(this.db, "SELECT row FROM ens_names WHERE name IS NOT NULL ORDER BY name, token").all() as { row: string }[]).map((r) => JSON.parse(r.row) as EnsRecord));
+  }
+
   isEns(contract: Address): boolean {
     const a = contract.toLowerCase();
     if (V1.has(a) || a === ENS_V2_ETH_REGISTRY) return true;
@@ -199,6 +206,10 @@ export class EnsStore implements EnsRead {
 
   byName(name: string): EnsRecord[] {
     return [...this.rows.values()].filter((r) => r.name === name).sort((a, b) => b.at - a.at);
+  }
+
+  named(): EnsRecord[] {
+    return [...this.rows.entries()].filter(([, r]) => r.name).sort(([ka, a], [kb, b]) => (a.name! < b.name! ? -1 : a.name! > b.name! ? 1 : ka < kb ? -1 : 1)).map(([, r]) => r);
   }
 
   isEns(contract: Address): boolean {

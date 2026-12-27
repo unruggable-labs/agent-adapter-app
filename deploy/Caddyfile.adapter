@@ -94,8 +94,10 @@ ens8004.xyz, www.ens8004.xyz {
 	handle @register {
 		redir https://adapterscan.com/create?ens={re.name.1} permanent
 	}
+	# Everything else it had (its home page, "my names", how it works): the ENS page, which is
+	# where a name is registered and where the agents with names are listed.
 	handle {
-		redir https://adapterscan.com/ permanent
+		redir https://adapterscan.com/ens permanent
 	}
 	header {
 		-Server

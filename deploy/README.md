@@ -100,7 +100,7 @@ names, profiles say when a name's token has been left behind, and the hub serves
 (`indexer/src/ens.ts`). Two things of it keep working, from the `ens8004.xyz` block in
 `deploy/Caddyfile.adapter`: the manifest URLs its agents carry on-chain
 (`/api/manifest/<tokenContract>/<tokenId>`, served by the hub - never remove that) and links to
-`/agents/<name>`. Every other path redirects to adapterscan.com.
+`/agents/<name>`. Every other path redirects to adapterscan.com/ens, the page for ENS names.
 
 What the cutover did: before it, every ENS-bound agent's manifest on adapterscan.com was diffed
 against ens8004.xyz's (identical, bar the ENSv2 tokens the old app never served). Then ens8004's

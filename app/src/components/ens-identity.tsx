@@ -39,6 +39,11 @@ const WHY: Record<Exclude<Ens["state"], "ok">, { badge: string; tip: string; bod
   },
 };
 
+/** Why nobody controls a name's agent, as a badge. Nothing for a name somebody does. */
+export function EnsStateBadge({ state }: { state: Ens["state"] }) {
+  return state === "ok" ? null : <Badge tone="warn" tip={WHY[state].tip}>{WHY[state].badge}</Badge>;
+}
+
 /** Beside the token on the profile: the name, and a badge when nobody controls its token. */
 export function EnsTag({ ens }: { ens: Ens }) {
   if (!ens.name) return null;

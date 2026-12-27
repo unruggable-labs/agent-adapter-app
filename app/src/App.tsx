@@ -18,6 +18,11 @@ import { CreatePage } from "./pages/Create";
 import { IdentitiesPage } from "./pages/Identities";
 import { IdentityPage } from "./pages/Identity";
 import { StatsPage } from "./pages/Stats";
+import { EnsPage } from "./pages/Ens";
+import { ENS_CHAIN } from "./lib/ens";
+
+/** ENS names are on Ethereum: the page is on the sites that have it. */
+const HAS_ENS = !HOME_ID || HOME_ID === ENS_CHAIN;
 
 function NavItem({ to, label, count }: { to: string; label: string; count?: number }) {
   const { route, navigate } = useApp();
@@ -138,6 +143,7 @@ function Shell() {
   else if (route.startsWith("/collections")) page = <CollectionsPage />;
   else if (route.startsWith("/collection/")) page = <CollectionPage chain={route.split("/")[2]} address={route.split("/")[3] ?? ""} />;
   else if (route.startsWith("/attestation/")) page = <AttestationPage id={route.split("/")[2]} />;
+  else if (route === "/ens" && HAS_ENS) page = <EnsPage />;
   else if (route.startsWith("/create")) page = <CreatePage />;
   else if (route.startsWith("/stats")) page = HOME_ID ? <StatsPage chains={[HOME_ID]} /> : <StatsPage chains={liveMainnets(overview)} allChains />;
 
@@ -163,6 +169,7 @@ function Shell() {
         <div className="nav-label">Registry</div>
         <NavItem to="/identities" label="Identities" count={overview?.identities} />
         <NavItem to="/attestations" label="Attestations" count={overview?.attestations} />
+        {HAS_ENS && <NavItem to="/ens" label="ENS names" />}
 
         <div className="sidebar-foot">
           <button className="btn btn-ghost btn-sm" onClick={() => setTheme(theme === "light" ? "dark" : "light")}>

@@ -405,6 +405,7 @@ export function startServer(chains: ServedChain[], port: number, opts: ServerOpt
             "/",
             "/attestations",
             "/collections",
+            ...(scope.some((c) => c.ens) ? ["/ens"] : []),
             ...listCollections(scope, new URLSearchParams({ limit: "200" })).items.map((r) => `/collection/${r.chain}/${r.address}`),
             ...scope.flatMap((c) => (c.readModel?.usable ? c.readModel.ubids() : [...c.store.identityRefs()].map((i) => i.ubid)).map((u) => `/identity/${u}`)),
           ] };
@@ -501,6 +502,14 @@ export function startServer(chains: ServedChain[], port: number, opts: ServerOpt
             image: `${origin}/og/collection/${c.slug}/${row.address}.png?v=${previewVersion(host, cardOf(c), collectionCardOf(row)).slice(0, 16)}`,
           }));
         }
+      }
+      if (url.pathname === "/ens" && scope.some((c) => c.ens)) {
+        return send(200, "text/html", withMeta(html, {
+          title: "Agents with ENS names · Adapterscan",
+          description: `Agents bound to .eth names on Ethereum: the profile travels with the name. Bind yours, or look one up. ${TAGLINE}`,
+          url: pageUrl,
+          image: `${origin}/og/default.png`,
+        }));
       }
       if (url.pathname === "/collections") {
         return send(200, "text/html", withMeta(html, {

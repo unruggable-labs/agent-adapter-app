@@ -149,8 +149,9 @@ interface Prefill {
 
 function readPrefill(): Prefill | null {
   const p = new URLSearchParams(location.search);
+  // ?ens= with no name is "bind a name": the wizard opens on the choice, with the wallet's names to pick from.
   const ens = (p.get("ens") ?? "").trim();
-  if (ens && (!HOME_ID || HOME_ID === ENS_CHAIN)) return { chain: ENS_CHAIN, address: "", tokenId: "", standard: null, ens };
+  if (p.has("ens") && (!HOME_ID || HOME_ID === ENS_CHAIN)) return { chain: ENS_CHAIN, address: "", tokenId: "", standard: null, ens };
   const address = (p.get("address") ?? "").trim();
   if (!isAddress(address)) return null;
   const tokenId = (p.get("tokenId") ?? "").trim();
@@ -231,7 +232,7 @@ function WalletFlow({ chain, prefill }: { chain: NetworkId; prefill: Prefill | n
   const { signer, overview, navigate, refresh, toast } = useApp();
   // What was picked in step 2. A name is a token once it is looked up, so everything after
   // step 3 sees "token".
-  const [pick, setPick] = useState<Kind | "ens" | null>(prefill ? (prefill.ens ? (chain === ENS_CHAIN ? "ens" : null) : "token") : null);
+  const [pick, setPick] = useState<Kind | "ens" | null>(prefill ? (prefill.ens !== null ? (chain === ENS_CHAIN ? "ens" : null) : "token") : null);
   const kind: Kind | null = pick === "ens" ? "token" : pick;
   const [ensText, setEnsText] = useState(prefill?.ens ?? "");
   const [ens, setEns] = useState<EnsTarget | null>(null);

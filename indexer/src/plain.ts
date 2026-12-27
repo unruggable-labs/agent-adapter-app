@@ -1,6 +1,6 @@
 import type { Address, Hex } from "viem";
 import { esc } from "./meta.js";
-import { addressView, attestationView, collectionView, findIdentity, listAttestations, listCollections, listIdentities, type ChainScope } from "./queries.js";
+import { addressView, attestationView, collectionView, ensAgents, findIdentity, listAttestations, listCollections, listIdentities, type ChainScope } from "./queries.js";
 import { STANDARD_NAMES } from "./ubid.js";
 
 /**
@@ -34,6 +34,7 @@ export function plainBody(scope: Scope[], pathname: string): string | null {
   if ((m = /^\/attestation\/(0x[0-9a-fA-F]{64})$/.exec(pathname))) return attestation(scope, m[1] as Hex);
   if ((m = /^\/collection\/([a-z0-9-]+)\/(0x[0-9a-fA-F]{40})$/.exec(pathname))) return collection(scope, m[1], m[2]);
   if (pathname === "/collections") return collectionList(scope);
+  if (pathname === "/ens") return ensList(scope);
   if (pathname === "/identities") return identities(scope);
   if (pathname === "/attestations") return attestations(scope);
   if (pathname === "/") return home(scope);
@@ -132,6 +133,18 @@ function collectionList(scope: Scope[]): string {
   );
 }
 
+const ENS_STATE: Record<string, string> = { ok: "", stranded: " (left behind by an ENSv2 migration)", wrapped: " (wrapped since, so nobody controls it)", reminted: " (the name has a new token)", expired: " (the name expired)" };
+
+function ensList(scope: Scope[]): string | null {
+  const found = ensAgents(scope);
+  if (!found.chain) return null;
+  return page(
+    `<h1>Agents bound to ENS names</h1><p>A .eth name can be an agent's controller: the profile travels with the name. ${plural(found.items.length, "agent")} on Ethereum, ${found.counts.orphaned} of them with nobody in control. Bind a name at ${link("/create?ens=", "the create page")}.</p>` +
+      `<ul>${found.items.slice(0, 200).map((i) => `<li>${link(`/identity/${i.identity.ubid}`, i.name)}${ENS_STATE[i.state] ?? ""}</li>`).join("")}</ul>` +
+      json("/api/ens"),
+  );
+}
+
 function identities(scope: Scope[]): string {
   const p = listIdentities(scope, new URLSearchParams({ limit: "25" }));
   return page(
@@ -196,6 +209,7 @@ ${api("identity/<ubid>", "one profile: name, card, what it's bound to and who ho
 ${api("history/<ubid>", "every event behind a profile, in order: the newest 1,000. `limit` for fewer, `offset` to step back from the newest.")}
 ${api("attestations?ubid=<ubid>&limit=25", "the statements made about a profile, newest first.")}
 ${api("attestation/<id>", "one statement, with the fields its id is computed from.")}
+${api("ens", "every agent bound to an ENS name's token, on Ethereum: `items` of `name`, `state` and the `identity`, the names somebody still controls first.")}
 ${api("ens/<name>", "an ENS name's agent, on Ethereum: `identity` is the profile to open, `tokens` is every token of the name something was bound to and whether anyone still controls it (`state`: ok, stranded, wrapped, reminted, expired), `current` is the token the name is on now.")}
 ${api("ens-names/<address>", "the .eth names an address holds, from enswhois, each with `where` it lives (ENSv2, ENSv1, ENSv1 wrapped, or null for a name with no token). A list to pick from: check a name on the chain before binding it.")}
 ${api("manifest/<tokenContract>/<tokenId>", "the manifest of an agent bound to an ENS name's token, built from the name's text records: name, description, image, services. What such an agent's URI points at.")}
