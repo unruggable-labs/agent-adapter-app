@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { encodeFunctionData, isAddress, type Address, type Hex } from "viem";
-import { Ubid, Addr, Badge, Spinner, Tip } from "../components/ui";
+import { Ubid, Addr, Badge, Empty, Spinner, Tip } from "../components/ui";
 import { useApp, useLive, settle } from "../lib/app-state";
 import { adapterOf, api } from "../lib/api";
 import { ChainIcon } from "../components/chains";
@@ -8,6 +8,8 @@ import { adapterAbi, chainLabel, clientFor, displayName, HOME_ID, NETWORKS, shor
 import { useAccount } from "wagmi";
 import { canSend, revertReason, sendTx } from "../lib/tx";
 import { CodeBlock, CopyButton } from "../components/code";
+import { EnsRecords } from "../components/ens-records";
+import { ENS_CHAIN, ensAppUrl, ensManifestUrl, ownedEnsNames, resolveEnsName, type EnsTarget, type OwnedEnsName } from "../lib/ens";
 
 /**
  * Create an identity, one question at a time.
@@ -18,6 +20,9 @@ import { CodeBlock, CopyButton } from "../components/code";
  *     part of the UBID, so it is never guessed silently, and never asked as a bare enum either:
  *     every option is a sentence about who can change the record.
  *  4. Claim it - or, for a contract that has to speak for itself, the code and calls it needs.
+ *
+ * An ENS name is a token too, but nobody knows its contract and id: on Ethereum the wizard takes
+ * the name and works those out (lib/ens.ts), then carries on as for any token.
  *
  * Authority is decided by simulating the real call, so the preflight and the contract's own
  * check are the same code path: delegate.xyz delegations pass here exactly when they pass there.
@@ -138,15 +143,19 @@ interface Prefill {
   address: string;
   tokenId: string;
   standard: number | null;
+  /** /create?ens=name.eth: the name to bind, in place of the token's coordinates. */
+  ens: string | null;
 }
 
 function readPrefill(): Prefill | null {
   const p = new URLSearchParams(location.search);
+  const ens = (p.get("ens") ?? "").trim();
+  if (ens && (!HOME_ID || HOME_ID === ENS_CHAIN)) return { chain: ENS_CHAIN, address: "", tokenId: "", standard: null, ens };
   const address = (p.get("address") ?? "").trim();
   if (!isAddress(address)) return null;
   const tokenId = (p.get("tokenId") ?? "").trim();
   const standard = STANDARDS.find((s) => s.name === (p.get("standard") ?? "").toUpperCase() && OFFERED.token.includes(s.standard));
-  return { chain: p.get("chain"), address: address.toLowerCase(), tokenId: /^\d+$/.test(tokenId) ? tokenId : "", standard: standard?.standard ?? null };
+  return { chain: p.get("chain"), address: address.toLowerCase(), tokenId: /^\d+$/.test(tokenId) ? tokenId : "", standard: standard?.standard ?? null, ens: null };
 }
 
 /** The root question: will this identity be created by signing here, or by a contract? */
@@ -220,7 +229,16 @@ function ChainChoice({ chain, chains, onChange }: { chain: NetworkId | null; cha
 /** Steps 2 to 5 for someone who will sign from the connected wallet. */
 function WalletFlow({ chain, prefill }: { chain: NetworkId; prefill: Prefill | null }) {
   const { signer, overview, navigate, refresh, toast } = useApp();
-  const [kind, setKind] = useState<Kind | null>(prefill ? "token" : null);
+  // What was picked in step 2. A name is a token once it is looked up, so everything after
+  // step 3 sees "token".
+  const [pick, setPick] = useState<Kind | "ens" | null>(prefill ? (prefill.ens ? (chain === ENS_CHAIN ? "ens" : null) : "token") : null);
+  const kind: Kind | null = pick === "ens" ? "token" : pick;
+  const [ensText, setEnsText] = useState(prefill?.ens ?? "");
+  const [ens, setEns] = useState<EnsTarget | null>(null);
+  const [ensLooking, setEnsLooking] = useState(false);
+  const [ensFailed, setEnsFailed] = useState(false);
+  // A name picked from the list is looked up at once; a typed one waits for the typing to stop.
+  const ensPicked = useRef(false);
   const [address, setAddress] = useState(prefill?.address ?? "");
   const [tokenIdText, setTokenIdText] = useState(prefill?.tokenId ?? "");
   const [facts, setFacts] = useState<Facts | null>(null);
@@ -238,11 +256,68 @@ function WalletFlow({ chain, prefill }: { chain: NetworkId; prefill: Prefill | n
   const bound: Address | null = kind === "eoa" ? (signer?.address ?? null) : isAddress(address) ? (address.toLowerCase() as Address) : null;
   const tokenId: bigint | null = kind === "token" ? (/^\d+$/.test(tokenIdText) ? BigInt(tokenIdText) : null) : kind ? 0n : null;
   const coordsReady = !!kind && !!bound && tokenId !== null;
+  const named = pick === "ens" && ens?.kind === "bindable" ? ens : null;
+  // A name is being looked up and what's on screen is still the last one's: shown dimmed, not usable.
+  const settling = pick === "ens" && (ensLooking || probing);
+
+  // Step 3 for a name: look it up once the typing stops, and fill in the token it stands for.
+  useEffect(() => {
+    if (pick !== "ens") return;
+    setEnsFailed(false);
+    const clear = () => {
+      setEns(null);
+      setAddress("");
+      setTokenIdText("");
+    };
+    const typed = ensText.trim();
+    if (!typed) {
+      clear();
+      setEnsLooking(false);
+      return;
+    }
+    let cancelled = false;
+    const wait = ensPicked.current ? 0 : 400;
+    ensPicked.current = false;
+    // The name on screen stays there, dimmed (`settling`), until this one's answer is in. Clearing
+    // it first blanked every step below and drew them again, on each pick.
+    setEnsLooking(true);
+    const timer = setTimeout(() => {
+      resolveEnsName(typed)
+        .then((t) => {
+          if (cancelled) return;
+          setEns(t);
+          if (t.kind !== "bindable") {
+            setAddress("");
+            setTokenIdText("");
+            return;
+          }
+          setAddress(t.contract);
+          setTokenIdText(t.tokenId.toString());
+          setMode("register");
+          // The name's own manifest, unless something else has been typed there.
+          setUri((u) => (u.trim() === "" || u.includes("/api/manifest/") ? ensManifestUrl(t.contract, t.tokenId) : u));
+        })
+        .catch(() => {
+          if (cancelled) return;
+          clear();
+          setEnsFailed(true);
+        })
+        .finally(() => !cancelled && setEnsLooking(false));
+    }, wait);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [pick, ensText]);
 
   // Step 2 settled: gather the facts and let the probe suggest a standard.
   useEffect(() => {
-    setFacts(null);
-    setStandard(null);
+    // One name swapped for another: the steps below stay as they are, dimmed, until the new facts are in.
+    const swapping = pick === "ens" && coordsReady;
+    if (!swapping) {
+      setFacts(null);
+      setStandard(null);
+    }
     setAuthorized(null);
     setUbid(null);
     setDone(null);
@@ -256,13 +331,19 @@ function WalletFlow({ chain, prefill }: { chain: NetworkId; prefill: Prefill | n
         setFacts(f);
         // The link's standard holds for the link's contract, whichever of its tokens this is.
         const linked = kind === "token" && prefill?.standard != null && bound === prefill.address ? prefill.standard : null;
-        setStandard(linked ?? suggest(kind!, f, signer?.address ?? null).standard);
+        // A name's standard is settled by where the name lives, not probed.
+        setStandard(named && bound === named.contract ? named.standard : linked ?? suggest(kind!, f, signer?.address ?? null).standard);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setFacts(null);
+        setStandard(null);
       })
       .finally(() => !cancelled && setProbing(false));
     return () => {
       cancelled = true;
     };
-  }, [kind, bound, tokenId, signer?.address, adapter]);
+  }, [kind, bound, tokenId, signer?.address, adapter, named?.standard]);
 
   // Step 3 settled: the UBID for these exact coordinates, and whether you would pass the
   // contract's own check - by simulating the real call, not by re-implementing the rule.
@@ -297,6 +378,19 @@ function WalletFlow({ chain, prefill }: { chain: NetworkId; prefill: Prefill | n
 
   if (!adapter) return <Spinner />;
 
+  const choose = (next: Kind | "ens") => {
+    if (next === pick) return;
+    // Coordinates typed for one kind of thing mean nothing for another.
+    setAddress("");
+    setTokenIdText("");
+    setEns(null);
+    setPick(next);
+  };
+
+  // An agent already minted for these coordinates: a second register would mint another.
+  const alreadyMinted = !!existing && existing.agentIds.length > 0;
+  const effectiveMode: Mode = alreadyMinted ? "claim" : mode;
+
   if (done) {
     return (
       <div className="step-block fade-in">
@@ -306,19 +400,28 @@ function WalletFlow({ chain, prefill }: { chain: NetworkId; prefill: Prefill | n
           <div className="section-label">UBID</div>
           <Ubid value={done} />
         </div>
+        {named && (
+          <div style={{ marginTop: 22 }}>
+            <h2 className="h-section">Describe the agent</h2>
+            <p className="page-sub">Its details are kept in {named.name}'s own records, so they stay with the name. You can do this later from the profile.</p>
+            <div className="card">
+              {effectiveMode === "register" && !existing?.agentId
+                ? <p className="hint" style={{ margin: 0 }}><Spinner /> waiting for the registration to show up…</p>
+                : <EnsRecords name={named.name} version={named.version} registry={named.contract} agentId={existing?.agentId ?? null} />}
+            </div>
+          </div>
+        )}
         <div className="row" style={{ marginTop: 14 }}>
           <button className="btn btn-primary" onClick={() => navigate(`/identity/${done}`)}>Open profile</button>
-          <button className="btn btn-ghost" onClick={() => { setDone(null); setKind(null); setAddress(""); setTokenIdText(""); setUri(""); }}>Create another</button>
+          <button className="btn btn-ghost" onClick={() => { setDone(null); setPick(null); setEnsText(""); setEns(null); setAddress(""); setTokenIdText(""); setUri(""); }}>Create another</button>
         </div>
       </div>
     );
   }
 
+
   const info = standard !== null ? BY_STANDARD[standard] : null;
   const contractAsItself = kind === "contract" && standard === 5;
-  // An agent already minted for these coordinates: a second register would mint another.
-  const alreadyMinted = !!existing && existing.agentIds.length > 0;
-  const effectiveMode: Mode = alreadyMinted ? "claim" : mode;
 
   return (
     <>
@@ -328,18 +431,32 @@ function WalletFlow({ chain, prefill }: { chain: NetworkId; prefill: Prefill | n
             <b>No wallet connected.</b> You can look things up, but the authority check and the claim need the wallet that will sign. Connect one at the top right.
           </p>
         )}
-        <Choice selected={kind === "token"} onClick={() => setKind("token")} title="A token I hold" sub="An NFT or a token ID. The identity travels with the token." />
+        <Choice selected={pick === "token"} onClick={() => choose("token")} title="A token I hold" sub="An NFT or a token ID. The identity travels with the token." />
+        {chain === ENS_CHAIN && <Choice selected={pick === "ens"} onClick={() => choose("ens")} title="An ENS name" sub="A .eth name you own. The identity travels with the name." />}
         <Choice
           selected={kind === "eoa"}
-          onClick={() => setKind("eoa")}
+          onClick={() => choose("eoa")}
           disabled={!signer}
           title={signer ? "My own address" : "My own address (connect a wallet first)"}
           sub={signer ? (<>Your connected wallet, <b>{signer.address}</b> becomes the agent.</>) : "Your wallet itself becomes the agent."}
         />
-        <Choice selected={kind === "contract"} onClick={() => setKind("contract")} title="A contract" sub="Controlled by its owner, its admins, or the contract itself." />
+        <Choice selected={kind === "contract"} onClick={() => choose("contract")} title="A contract" sub="Controlled by its owner, its admins, or the contract itself." />
       </Step>
 
-      {kind && kind !== "eoa" && (
+      {pick === "ens" && (
+        <Step n={3} title="Which name?">
+          {signer && <EnsNames owner={signer.address} picked={ensText.trim().toLowerCase()} onPick={(name) => { ensPicked.current = name !== ensText.trim().toLowerCase(); setEnsText(name); }} />}
+          <div className="field">
+            <label>{signer ? "Or type a name" : "ENS name"}</label>
+            <input className="input" placeholder="myagent.eth" value={ensText} autoCapitalize="none" autoCorrect="off" spellCheck={false} onChange={(e) => setEnsText(e.target.value)} />
+          </div>
+          {ensFailed && <p className="hint" style={{ margin: "10px 0 0", color: "var(--danger)" }}>Couldn't look that name up just now. Change the name or try again in a moment.</p>}
+          {ens && <div className={settling ? "settling" : undefined}><EnsNote ens={ens} /></div>}
+          {settling && !(ens && facts) && <p className="hint" style={{ margin: "10px 0 0" }}><Spinner /> looking the name up…</p>}
+        </Step>
+      )}
+
+      {kind && kind !== "eoa" && pick !== "ens" && (
         <Step n={3} title={kind === "token" ? "Which token?" : "Which contract?"}>
           <div className="field">
             <label>{kind === "token" ? "Token contract" : "Contract address"}</label>
@@ -358,13 +475,13 @@ function WalletFlow({ chain, prefill }: { chain: NetworkId; prefill: Prefill | n
       )}
 
       {kind && facts && standard !== null && info && (kind === "eoa" || facts.hasCode) && (
-        <Step n={kind === "eoa" ? 3 : 4} title="Who controls it?">
+        <Step n={kind === "eoa" ? 3 : 4} title="Who controls it?" settling={settling}>
           <p className="t2 small" style={{ margin: "0 0 10px" }}>
             The token standard is part of the Universal Binding Identifier. Pick the one that
             describes this {kind === "token" ? "token" : kind === "eoa" ? "address" : "contract"}.
           </p>
           <div className="row wrap" style={{ gap: 10 }}>
-            <select className="select" style={{ width: "auto", maxWidth: "100%" }} value={standard} disabled={OFFERED[kind].length === 1} onChange={(e) => setStandard(Number(e.target.value))}>
+            <select className="select" style={{ width: "auto", maxWidth: "100%" }} value={standard} disabled={OFFERED[kind].length === 1 || !!named} onChange={(e) => setStandard(Number(e.target.value))}>
               {OFFERED[kind].map((s) => (
                 <option key={s} value={s}>{BY_STANDARD[s].name} - {kind === "eoa" && s === 5 ? "the address itself" : BY_STANDARD[s].short}</option>
               ))}
@@ -405,7 +522,7 @@ function WalletFlow({ chain, prefill }: { chain: NetworkId; prefill: Prefill | n
 
       {signer && kind && facts && standard !== null && authorized !== null && ubid && (kind === "eoa" || facts.hasCode) && (
         authorized ? (
-          <Step n={kind === "eoa" ? 4 : 5} title="Claim it">
+          <Step n={kind === "eoa" ? 4 : 5} title="Claim it" settling={settling}>
             <div className="seg" style={{ marginBottom: 12 }}>
               <button className={effectiveMode === "claim" ? "active" : ""} onClick={() => setMode("claim")}>Claim (counterfactual)</button>
               <button className={effectiveMode === "register" ? "active" : ""} disabled={alreadyMinted} title={alreadyMinted ? "Already registered - a second register would mint another agent" : undefined} onClick={() => setMode("register")}>Register (mint an ERC-8004 agent)</button>
@@ -423,7 +540,7 @@ function WalletFlow({ chain, prefill }: { chain: NetworkId; prefill: Prefill | n
             <div className="row" style={{ marginTop: 14 }}>
               <button
                 className="btn btn-primary"
-                disabled={busy}
+                disabled={busy || settling}
                 onClick={async () => {
                   setBusy(true);
                   const fn = effectiveMode === "claim" ? "counterfactualRegister" : "register";
@@ -444,7 +561,7 @@ function WalletFlow({ chain, prefill }: { chain: NetworkId; prefill: Prefill | n
         ) : contractAsItself ? (
           <ContractGuide n={5} chain={chain} adapter={adapter} contract={bound!} ubid={ubid} uri={uri} setUri={setUri} you={signer?.address ?? null} />
         ) : (
-          <Step n={kind === "eoa" ? 4 : 5} title="Not from this wallet">
+          <Step n={kind === "eoa" ? 4 : 5} title="Not from this wallet" settling={settling}>
             <p className="t2 small" style={{ margin: 0 }}>
               {kind === "contract"
                 ? standard === 6
@@ -458,6 +575,81 @@ function WalletFlow({ chain, prefill }: { chain: NetworkId; prefill: Prefill | n
             </p>
           </Step>
         )
+      )}
+    </>
+  );
+}
+
+/** What the lookup found, in the user's terms: what will be bound, and what to know before binding it. */
+/** The connected wallet's .eth names, to pick from. Typing one is always there underneath. */
+function EnsNames({ owner, picked, onPick }: { owner: Address; picked: string; onPick: (name: string) => void }) {
+  const [found, setFound] = useState<{ names: OwnedEnsName[]; more: boolean } | "failed" | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    setFound(null);
+    ownedEnsNames(owner)
+      .then((r) => !cancelled && setFound(r))
+      .catch(() => !cancelled && setFound("failed"));
+    return () => {
+      cancelled = true;
+    };
+  }, [owner]);
+
+  if (!found) return <p className="hint" style={{ margin: "0 0 14px" }}><Spinner /> finding your names…</p>;
+  if (found === "failed") return <Empty kind="offline" height={120}>Couldn&apos;t load your names. Type one below.</Empty>;
+  if (found.names.length === 0) return <Empty height={120}>This wallet holds no .eth names.</Empty>;
+  return (
+    <div className="field">
+      <label>Your names</label>
+      <div className="name-list">
+        {found.names.map((n) => (
+          <button key={n.name} className={`name-row ${n.name === picked ? "selected" : ""}`} onClick={() => onPick(n.name)}>
+            <span className="name-row-name">{n.name}</span>
+            {n.where ? <Badge>{n.where}</Badge> : <Badge tone="warn">No token</Badge>}
+          </button>
+        ))}
+      </div>
+      {found.more && <p className="hint" style={{ margin: "6px 0 0" }}>That's the first {found.names.length}. If yours isn't here, type it below.</p>}
+    </div>
+  );
+}
+
+function EnsNote({ ens }: { ens: EnsTarget }) {
+  if (ens.kind === "invalid") return <p className="hint" style={{ margin: "10px 0 0", color: "var(--danger)" }}>{ens.reason}</p>;
+  const app = <a className="agent-link" href={ensAppUrl(ens.name)} target="_blank" rel="noopener noreferrer">the ENS app</a>;
+  if (ens.kind === "unregistered" && !ens.lapsed && ens.name.split(".").length > 2) {
+    return (
+      <p className="callout" style={{ marginTop: 12 }}>
+        <b>{ens.name} isn't a name on Ethereum.</b> If it's an off-chain subname, it has no token, so there's nothing to bind. Otherwise create it in {app}, then come back.
+      </p>
+    );
+  }
+  if (ens.kind === "unregistered") {
+    return (
+      <p className="callout" style={{ marginTop: 12 }}>
+        <b>{ens.name} {ens.lapsed ? "has expired" : "isn't registered"}.</b> {ens.lapsed ? "Nobody owns it right now, so there's nothing to bind. Renew or register it in" : "Register it in"} {app}, then come back.
+      </p>
+    );
+  }
+  if (ens.kind === "unbindable") {
+    return (
+      <p className="callout callout-warn" style={{ marginTop: 12 }}>
+        <b>{ens.name} can't be bound.</b> It's an unwrapped subname on ENSv1: an entry in the old registry, with no token behind it, and an identity needs a token to travel with. Migrate the parent name to ENSv2 in {app} and create the subname there, then come back.
+      </p>
+    );
+  }
+  const where = ens.version === 2 ? "ENSv2" : ens.wrapped ? "ENSv1, wrapped" : "ENSv1";
+  return (
+    <>
+      <p className="hint" style={{ margin: "10px 0 0" }}>Found <b>{ens.name}</b> on {where}, owned by <Addr value={ens.owner} n={8} />.</p>
+      {ens.version === 1 ? (
+        <p className="callout callout-warn" style={{ marginTop: 12 }}>
+          <b>Migrate this name to ENSv2 first.</b> Migrating locks the name's old token away for good. An agent bound to that token is left with nobody in control, and it can't be moved to the new one. Migrate in {app}, then bind the name here. You can bind it as it is, but only if you never plan to migrate.
+        </p>
+      ) : (
+        <p className="callout callout-danger" style={{ marginTop: 12 }}>
+          <b>Orphan risk.</b> In ENSv2 changing who has permissions on the name gives it a new token ID - its agent registration will be lost. Selling or transferring the name is fine - the agent goes with it.
+        </p>
       )}
     </>
   );
@@ -742,9 +934,9 @@ function CallBlock({ label, to, data }: { label: string; to: Address; data: Hex 
 }
 
 /** One numbered step. Steps appear as the previous one settles, so the page reads top to bottom. */
-function Step({ n, title, children }: { n: number; title: string; children: ReactNode }) {
+function Step({ n, title, children, settling }: { n: number; title: string; children: ReactNode; settling?: boolean }) {
   return (
-    <div className="step-block fade-in">
+    <div className={`step-block fade-in ${settling ? "settling" : ""}`}>
       <div className="step-head"><span className="step-num">{n}</span><h2 className="h-section" style={{ margin: 0 }}>{title}</h2></div>
       <div className="card">{children}</div>
     </div>

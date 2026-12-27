@@ -137,6 +137,14 @@ export async function checkHealth(chains: ServedChain[], opts: HealthOptions): P
     }
   }
 
+  // enswhois, which the ENS worker asks for the name behind a v1 token (ens.ts). Judged by how its
+  // last lookups went, since it is only asked when a new name turns up. Without it new ENS-bound
+  // agents wait for their name and manifest; everything already read is served as it is.
+  for (const c of chains) {
+    const asked = c.status().enswhois;
+    if (asked) add(`enswhois_${c.slug}`, () => (asked.failures >= 3 ? { status: "warn", detail: `enswhois has failed the last ${asked.failures} lookups` } : { status: "pass" }));
+  }
+
   // The tables lists are asked of. Without them a page can't be answered from the file.
   if (chains.some((c) => c.readModel)) add("tables", () => (chains.every((c) => !c.readModel || c.readModel.usable) ? { status: "pass" } : { status: "fail", detail: "the list tables are not built" }));
 

@@ -2,6 +2,7 @@ import { withRpcPurpose, withRpcWorkload } from "./rpc-budget.js";
 import type { Address, Hex, PublicClient } from "viem";
 import { AdvisoryStore, type AdvisoryRead, type CardFact, type ContractFacts, type HolderFact, type TxRefFact } from "./advisories.js";
 import { collectionFor, type Collection } from "./collection.js";
+import { ensViewOf, type EnsRead } from "./ens.js";
 import { cardKey, resolveCardDetails, sameRecord, type Card, contractAnswered } from "./images.js";
 import { contractName, labelsFrom } from "./names.js";
 import { shownPicture, warmPictures } from "./pictures.js";
@@ -111,6 +112,9 @@ export class ViewReader {
     protected readonly store: StoreView,
     readonly advisories: AdvisoryRead,
   ) {}
+
+  /** What is known of ENS names as controllers (ens.ts), on the chain that has them: set by whoever holds it. */
+  ens?: EnsRead;
 
   /** Where a request to read a card again goes when this isn't the worker: set by whoever can reach it. */
   cardRequested: ((id: IdentityState) => void) | null = null;
@@ -237,6 +241,8 @@ export class ViewReader {
         walletUnverified:
           id.agentWallet !== null && this.store.resolveWallet(id.agentWallet)?.designation?.ubid !== id.ubid,
       },
+      /** Bound to an ENS name's token: the name, and whether anyone still controls that token (ens.ts). Null otherwise. */
+      ens: ensViewOf(this.ens, id.boundAddress, id.tokenId),
       /** When the holder was read; null until the worker reaches this identity. */
       advisoryAt: h?.at ?? null,
       /** Registered by the adapter's implementation before v0.0.17, which emitted no UBID: this one

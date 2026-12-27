@@ -247,6 +247,8 @@ input, textarea, select { font: inherit; color: inherit; }
 
 /* ---- create: numbered steps, and the code a contract needs ---- */
 .step-block { margin-top: 18px; }
+/* Still showing the last answer while the next is read: there, but not to be used. */
+.settling { opacity: 0.45; pointer-events: none; transition: opacity 0.12s; }
 .step-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
 .step-num {
   width: 22px; height: 22px; border-radius: 50%; flex-shrink: 0;
@@ -399,6 +401,14 @@ input, textarea, select { font: inherit; color: inherit; }
 .choice + .choice { margin-top: 8px; }
 .choice:disabled { opacity: 0.55; cursor: default; }
 .choice:disabled:hover { border-color: var(--border); background: var(--surface-1); }
+
+/* A wallet's ENS names in the create wizard: a short list that scrolls, one name a row. */
+.name-list { max-height: 232px; overflow-y: auto; border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--surface-1); }
+.name-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; text-align: left; padding: 9px 13px; font-size: 13px; }
+.name-row + .name-row { border-top: 1px solid var(--border); }
+.name-row:hover { background: var(--surface-2); }
+.name-row.selected { background: var(--accent-bg); }
+.name-row-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
 
 /* ------------------------------------------------------------------ misc */
 

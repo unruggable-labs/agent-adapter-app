@@ -4,6 +4,8 @@ import { addressView, attestationView, collectionView, findIdentity, listAttesta
 import type { ChainStatus } from "./runtime.js";
 import { BUCKETS, METRICS, overview as statsOverview, projects as statsProjects, projectsCsv, series as statsSeries, windowFrom, type Bucket, type Metric, type ProjectRow } from "./stats.js";
 import { ATTESTATION_TYPE_NAMES } from "./ubid.js";
+import { normalize } from "viem/ens";
+import type { EnsRecord } from "./ens.js";
 
 /** The API core, host-agnostic. Everything it answers is indexed: the stores' folds of the event
  *  logs, and the advisories the view workers keep (views.ts). No request reads the chain.
@@ -14,6 +16,7 @@ import { ATTESTATION_TYPE_NAMES } from "./ubid.js";
  *    history/<ubid>[?limit&offset] · search?q= · address/<addr> · wallet/<addr> · txref/<hash>
  *    attestations[?limit&offset&type&standard&attester&ubid&dir]
  *    collections[?limit&offset&q&sort=newest] · collection/<addr> (its tokens: identities?bound=<addr>)
+ *    manifest/<tokenContract>/<tokenId> · ens/<name> · ens/<name>/changed (ENS names as controllers, ens.ts)
  *    attestation/<id> · stats/overview?from&to · stats/series?metric&bucket&from&to&by&project · stats/projects?...[&format=csv]
  *  `identities` and `attestations` answer a page: { items, total, offset, limit }, 25 rows unless
  *  `limit` says otherwise (at most 200). See queries.ts. They used to answer the whole registry
@@ -46,6 +49,46 @@ export interface ApiResponse {
   status: number;
   body: string; // JSON unless `type` says otherwise
   type?: string;
+  /** Headers this answer carries besides the usual ones. */
+  headers?: Record<string, string>;
+}
+
+/** A manifest older than this is asked to be read again when someone fetches it. */
+const MANIFEST_STALE_MS = 12 * 3_600_000;
+
+/** What someone typed or linked as an ENS name, normalised; null when it isn't one. */
+function ensNameOf(raw: string): string | null {
+  try {
+    const typed = decodeURIComponent(raw).trim();
+    const name = normalize(typed.includes(".") ? typed : `${typed}.eth`);
+    return name && name.length <= 255 && !name.split(".").includes("") ? name : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Everything known for an ENS name: each token of it something was bound to, the identities
+ * bound to each, and the identity a link to the name should open - one whose token someone still
+ * controls, before one left behind.
+ */
+export function ensName(all: ApiChain[], raw: string) {
+  const name = ensNameOf(raw);
+  const chain = all.find((c) => c.ens);
+  if (!name || !chain?.ens) return null;
+  const tokens = chain.ens.read.byName(name).map((r: EnsRecord) => ({
+    contract: r.contract, tokenId: r.tokenId, version: r.version, state: r.state, current: r.current, at: r.at,
+    identities: listIdentities([chain], new URLSearchParams({ bound: r.contract, tokenId: r.tokenId, limit: "20" })).items.map((i) => i.ubid),
+  }));
+  const live = tokens.find((t) => t.state === "ok" && t.identities.length) ?? tokens.find((t) => t.identities.length);
+  return { name, chain: chain.slug, identity: live?.identities[0] ?? null, current: tokens[0]?.current ?? null, tokens };
+}
+
+/** Where /agents/<name> lands: the name's profile, or the wizard opened on the name when it has none. */
+export function ensLanding(all: ApiChain[], raw: string): string | null {
+  const found = ensName(all, raw);
+  if (!found) return null;
+  return found.identity ? `/identity/${found.identity}` : `/create?ens=${encodeURIComponent(found.name)}`;
 }
 
 function chainOverview(c: ApiChain) {
@@ -82,6 +125,30 @@ export async function handleApi(all: ApiChain[], subpath: string): Promise<ApiRe
   params.delete("chain");
   const chains = wanted ? all.filter((c) => wanted.includes(c.slug)) : all;
   if (wanted && chains.length === 0) return { status: 400, body: toJson({ error: "unknown chain", chains: all.map((c) => c.slug) }) };
+
+  // ENS names as controllers (ens.ts). These are about Ethereum whichever chains were asked for.
+  if (head === "manifest") {
+    // What an ENS-bound agent's URI points at. ens8004.xyz served this path first and registered
+    // agents still name it, so the answers are its answers: the same JSON, the same errors.
+    const [, contract, tokenId] = parts;
+    const ens = all.find((c) => c.ens)?.ens;
+    if (!contract || !/^0x[0-9a-fA-F]{40}$/.test(contract)) return { status: 400, body: toJson({ error: "invalid contract" }) };
+    if (!tokenId || !/^\d{1,78}$/.test(tokenId)) return { status: 400, body: toJson({ error: "invalid tokenId" }) };
+    const row = ens?.read.byToken(contract as Address, tokenId) ?? null;
+    if (ens && (!row || Date.now() - row.at > MANIFEST_STALE_MS)) ens.want({ token: [contract.toLowerCase() as Address, tokenId] });
+    if (!row?.manifest) return { status: 404, body: toJson({ error: "not found" }) };
+    return { status: 200, body: toJson(row.manifest), headers: { "cache-control": "public, s-maxage=300, stale-while-revalidate=86400" } };
+  }
+  if (head === "ens" && arg) {
+    const found = ensName(all, arg);
+    if (!found) return { status: 400, body: toJson({ error: "not an ENS name", name: arg }) };
+    // The name's records were just written (the app says so after a save): read them now.
+    if (parts[2] === "changed") {
+      all.find((c) => c.ens)?.ens?.want({ name: found.name });
+      return { status: 202, body: toJson({ name: found.name }) };
+    }
+    return { status: 200, body: toJson(found) };
+  }
 
   if (head === "overview") {
     const per = chains.map(chainOverview);

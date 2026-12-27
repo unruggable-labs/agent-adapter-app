@@ -26,6 +26,7 @@ import {
 } from "../lib/chain";
 import { canSend, sendTx, setRegistryWallet } from "../lib/tx";
 import { ConnectWalletButton } from "../components/connect";
+import { EnsHolderSection, EnsOrphanNotice, EnsTag } from "../components/ens-identity";
 
 type Tab = "profile" | "history";
 
@@ -90,6 +91,8 @@ export function IdentityPage({ ubid, tab }: { ubid: string; tab: Tab }) {
           <StarButton id={id} />
         </div>
       </div>
+
+      <EnsOrphanNotice id={id} />
 
       {id.card?.agentMetadataPending && (() => {
         // The file the agent's registration names didn't load. Say which, for whoever runs the project.
@@ -313,7 +316,8 @@ function ControllerSection({ id }: { id: Identity }) {
             <dd>
               <span className="row wrap" style={{ gap: 8 }}>
                 <span className="num">#{id.tokenId.length > 12 ? `${id.tokenId.slice(0, 6)}…${id.tokenId.slice(-4)}` : id.tokenId}</span>
-                {id.flags.currentlyOwnerless === true && (
+                {id.ens && <EnsTag ens={id.ens} />}
+                {id.flags.currentlyOwnerless === true && !(id.ens && id.ens.state !== "ok") && (
                   <Badge tone="warn" tip="The last ownership check returned no owner for this token. It may be unminted or burned. This check is separate from the agent's ERC-8004 registration.">no token owner found</Badge>
                 )}
                 {holder && <span className="t2 small">held by <AddressLink address={holder} /></span>}
@@ -808,6 +812,7 @@ function ManageForm({
 
   return (
     <>
+      <EnsHolderSection id={id} />
       <Section label="Profile settings">
         <div className="field">
           <label>Agent URI</label>

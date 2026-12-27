@@ -77,6 +77,35 @@ docs.adapterscan.com {
 	}
 }
 
+# ens8004.xyz, which registered agents against ENS names before Adapterscan did (indexer/src/ens.ts).
+# Agents it registered carry https://ens8004.xyz/api/manifest/<tokenContract>/<tokenId> on-chain as
+# their URI, so that path is served for good, by the hub, with the JSON it always had. Everything
+# else it had is a page here now. Apply with the cutover in README.md ("Retiring ens8004.xyz"):
+# until then the box's Caddyfile still has ens8004's own block for these names, and two blocks
+# for one name don't validate.
+ens8004.xyz, www.ens8004.xyz {
+	encode gzip zstd
+	handle /api/manifest/* {
+		reverse_proxy 127.0.0.1:8792
+	}
+	# A name's agent: the same path there, which opens its profile (or the wizard, if it has none).
+	handle /agents/* {
+		redir https://adapterscan.com{uri} permanent
+	}
+	@register path_regexp name ^/register-agent/([^/]+)/?$
+	handle @register {
+		redir https://adapterscan.com/create?ens={re.name.1} permanent
+	}
+	handle {
+		redir https://adapterscan.com/ permanent
+	}
+	header {
+		-Server
+		-X-Powered-By
+		Strict-Transport-Security "max-age=15768000"
+	}
+}
+
 # The apex: every mainnet, from the hub.
 adapterscan.com, www.adapterscan.com {
 	import adapterscan 8792

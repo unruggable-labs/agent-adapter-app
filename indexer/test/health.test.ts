@@ -176,9 +176,14 @@ describe("no background work goes unwatched", () => {
     const runtime = new ChainRuntime({ slug: "mainnet", label: "Ethereum", store, client: {} as PublicClient, adapter: ADAPTER, ingester: ingester as never, log, enrichmentMode: "events", timestampBackfill: true });
     const jobs = Object.keys(runtime.status().jobs ?? {}).sort();
     // In memory there is no status file or request queue; on the box there are those two as well.
-    expect(jobs).toEqual(["indexer", "table_check", "tables", "timestamps", "tokens", "watcher", "worker"]);
+    // Ethereum is the chain with ENS names, so it has the job that reads them (ens.ts) as well.
+    expect(jobs).toEqual(["ens", "indexer", "table_check", "tables", "timestamps", "tokens", "watcher", "worker"]);
     const b = await checkHealth([runtime], opts);
     for (const name of jobs) expect(b.checks[`${name}_mainnet`], name).toBeDefined();
+    // And the service that job asks, judged by how its last lookups went.
+    expect(b.checks.enswhois_mainnet).toEqual({ status: "pass" });
+    const failing = { ...runtime, status: () => ({ ...runtime.status(), enswhois: { lastOkAt: null, failures: 3, error: "enswhois answered 503" } }), problems: () => [] };
+    expect((await checkHealth([failing as never], opts)).checks.enswhois_mainnet).toMatchObject({ status: "warn" });
     // None has run: each is "never", a failure for what the site needs and a warning for the rest.
     expect(b.checks.indexer_mainnet.status).toBe("fail");
     expect(b.checks.watcher_mainnet.status).toBe("warn");

@@ -8,7 +8,9 @@ import { ViewCache } from "./views.js";
 import { TokenInventory } from "./tokens.js";
 import { CollectionWatcher } from "./watch.js";
 import { followHolders, ReadModel } from "./readmodel.js";
-import { readStatus, reportStatus, Requests, requestsFile, takeRequests } from "./reader.js";
+import { readStatus, reportStatus, Requests, requestsFile, takeRequests, type EnsWant } from "./reader.js";
+import { ENS_CHAIN_ID, EnsStore, EnsWorker, ensSourceFor, type EnsSource } from "./ens.js";
+import { ACCOUNT_STANDARDS } from "./ubid.js";
 import { DatabaseSync } from "node:sqlite";
 
 /**
@@ -48,6 +50,8 @@ export interface ChainStatus {
   jobs?: Partial<Record<JobName, JobHealth>>;
   rpcBudget?: ReturnType<RpcBudget["snapshot"]>;
   enrichmentMode?: "off" | "events" | "bulk";
+  /** How asking enswhois for names has gone (ens.ts), on the chain that asks it. */
+  enswhois?: LoopHealth;
 }
 
 export interface RuntimeOptions extends ChainInfo {
@@ -58,6 +62,10 @@ export interface RuntimeOptions extends ChainInfo {
   /** Read every record's holder again, once per label (views.ts rereadAllHolders). Unset: never. */
   rereadHolders?: string;
   timestampBackfill?: boolean;
+  /** Where the ENS worker reads from (ens.ts): the client and enswhois unless a test says otherwise. */
+  ensSource?: EnsSource;
+  /** How old a name's row gets before it is read again. */
+  ensStaleMs?: number;
   beforeSync?: () => Promise<void>;
   rpcBudget?: () => ReturnType<RpcBudget["snapshot"]>;
   store: ProjectionStore;
@@ -94,6 +102,7 @@ export const JOBS = {
   requests: { what: "taking what the API asked to have read", passSeconds: 60, maxAgeSeconds: 300, critical: false },
   table_check: { what: "the check of rows against the registry", passSeconds: 180, maxAgeSeconds: 600, critical: false },
   timestamps: { what: "the backfill of block times", passSeconds: 450, maxAgeSeconds: 900, critical: false },
+  ens: { what: "the reading of ENS names and their records", passSeconds: 150, maxAgeSeconds: 900, critical: false },
 } as const;
 export type JobName = keyof typeof JOBS;
 export interface JobHealth {
@@ -137,6 +146,10 @@ export class ChainRuntime implements ChainInfo {
   readonly watcher?: CollectionWatcher;
   /** Every token of the collections records are bound to (tokens.ts), for the collection page's unbound tokens. */
   readonly tokens: TokenInventory;
+  /** ENS names as controllers (ens.ts): Ethereum only. */
+  readonly ens?: { read: EnsStore; want(what: EnsWant): void };
+  private readonly ensWorker?: EnsWorker;
+  private ensBusy = false;
   /** The identities as a table in the chain's file, for lists (readmodel.ts). Only where there is a file. */
   readonly readModel?: ReadModel;
   readonly pollMs: number;
@@ -213,6 +226,13 @@ export class ChainRuntime implements ChainInfo {
     // network's SQLite file beside the event log so a restart starts warm.
     this.advisories = new AdvisoryStore(o.log?.connection ?? null);
     this.views = new ViewCache(o.store, o.client, { ...(this.enrichmentMode === "events" ? { eventOnly: true, batch: 10, concurrency: 1, gapMs: 1000, backfillPerHour: o.cardBackfillPerHour ?? 0 } : {}), canReadRpc: () => this.enrichmentMode !== "off" && this.canReadRpc("enrichment"), rpcRoom: () => this.rpcRoom("enrichment"), ticked: () => this.ok("worker"), log: (line) => this.say(line) }, this.advisories);
+    if (o.store.chainId === ENS_CHAIN_ID) {
+      const names = new EnsStore(o.log?.connection ?? null);
+      const worker = new EnsWorker(names, o.ensSource ?? ensSourceFor(o.client), { staleMs: o.ensStaleMs, log: (line) => this.say(line), changed: (contract, tokenId) => this.manifestChanged(contract, tokenId) });
+      this.ensWorker = worker;
+      this.ens = { read: names, want: (what) => ("name" in what ? worker.wantName(what.name) : worker.want(...what.token)) };
+      this.views.ens = names;
+    }
     if (o.log?.connection) {
       const log = o.log;
       this.readModel = new ReadModel(log.connection, o.store, (id) => this.views.holder(id), (order) => this.timeOf(order), this.views,
@@ -240,6 +260,7 @@ export class ChainRuntime implements ChainInfo {
             takeRequests(requests, {
               card: (ubid) => { const id = this.store.identities.get(ubid); if (id) this.views.requestCardRefresh(id); },
               tokens: (address, ids) => this.tokens.wantMetadata(address, ids),
+              ens: (what) => this.ens?.want(what),
             });
             this.ok("requests");
           });
@@ -270,6 +291,7 @@ export class ChainRuntime implements ChainInfo {
       if (this.enrichmentMode !== "off") {
         this.track("worker");
         if (o.ingester) { this.track("watcher"); this.track("tokens"); }
+        if (o.ingester && this.ensWorker) this.track("ens");
       }
       if (o.ingester && this.timestampBackfill) this.track("timestamps");
     }
@@ -303,6 +325,7 @@ export class ChainRuntime implements ChainInfo {
       lastSyncAt: this.lastSyncAt,
       error: this.error,
       ...(this.watcher && this.enrichmentMode !== "off" ? { watcher: { ...this.watch } } : {}),
+      ...(this.ensWorker && this.enrichmentMode !== "off" ? { enswhois: { ...this.ensWorker.enswhois } } : {}),
       jobs: Object.fromEntries([...this.lastOk].map(([name, lastOkAt]) => [name, { lastOkAt, ...JOBS[name] }])),
     };
   }
@@ -341,12 +364,48 @@ export class ChainRuntime implements ChainInfo {
         void this.scan();
         this.every("tokens", this.tokensMs, () => this.listTokens(), true);
         void this.listTokens();
+        if (this.ensWorker) {
+          this.every("ens", 60_000, () => this.readEns(), true);
+          void this.readEns().catch((e) => this.say(`ens: ${firstLine(e)}`));
+        }
       }
       if (this.timestampBackfill) {
         void this.dateBlocks();
         this.every("timestamps", 5 * 60_000, () => this.dateBlocks(), true);
       }
     });
+  }
+
+  /**
+   * A round of ENS reading (ens.ts): the names behind the tokens identities are bound to, whether
+   * anyone still controls each, and their manifests. A few requests a round, from the enrichment
+   * allowance, and none when there isn't room for a row.
+   */
+  private async readEns(): Promise<void> {
+    if (!this.ensWorker || this.ensBusy || !this.canReadRpc("enrichment") || this.rpcRoom("enrichment") < 4) return;
+    this.ensBusy = true;
+    try {
+      const store = this.store;
+      const advisories = this.advisories;
+      const bound = function* () {
+        for (const id of store.identities.values()) {
+          if (!ACCOUNT_STANDARDS.has(id.standard)) yield { contract: id.boundAddress, tokenId: id.tokenId, standard: id.standard, holder: () => advisories.holder(id.ubid) };
+        }
+      };
+      await withRpcWorkload("enrichment", "ens", () => this.ensWorker!.round(bound()));
+      this.ok("ens");
+    } finally {
+      this.ensBusy = false;
+    }
+  }
+
+  /** A name's manifest or state changed: the cards read from the manifest's own URL are out of date. */
+  private manifestChanged(contract: Address, tokenId: bigint): void {
+    for (const id of this.store.identities.values()) {
+      if (id.boundAddress !== contract || id.tokenId !== tokenId) continue;
+      const uris = [id.agentURI, ...id.agentIds.map((a) => this.store.agents.get(a)?.agentURI)];
+      if (uris.some((u) => u?.includes("/api/manifest/"))) this.advisories.dirty.cards.add(id.ubid);
+    }
   }
 
   private async dateBlocks(): Promise<void> {

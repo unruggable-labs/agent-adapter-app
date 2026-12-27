@@ -3,6 +3,7 @@ import { ProjectionStore, type AttestationRecord, type IdentityState, type Order
 import { ACCOUNT_STANDARDS, ATTESTATION_TYPE_NAMES, AttestationType, Standard, STANDARD_NAMES } from "./ubid.js";
 import { shownPicture } from "./pictures.js";
 import type { ListingState, TokenRead } from "./tokens.js";
+import type { EnsRead } from "./ens.js";
 import type { IdentityView, ViewReader } from "./views.js";
 import { registrationOf, type BoundToken, type CollectionRef, type IdentityOrder, type IdentityRef, type Tables } from "./readmodel.js";
 
@@ -34,6 +35,8 @@ export interface ChainScope {
   tokens?: TokenRead;
   /** The tables lists are asked of (readmodel.ts), where the chain keeps them. */
   readModel?: Tables;
+  /** ENS names as controllers, on the chain that has them (ens.ts): what is known, and a way to ask for a token or a name to be read now. */
+  ens?: { read: EnsRead; want(what: { token: [Address, string] } | { name: string }): void };
   /** When the block an order key points into was made, unix seconds, or null if unknown. */
   timeOf(order: OrderKey): number | null;
 }

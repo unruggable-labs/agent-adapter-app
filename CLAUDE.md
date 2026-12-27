@@ -50,7 +50,14 @@ tooltips kept to the fewest sentences that do the job.
   collections records are bound to (ids and holders read from the contract, kept current by the watcher's
   transfers; names and pictures read once a page shows them), so a collection's page can show the
   unbound tokens with a Bind link (`/collection/<chain>/<addr>?show=all`, `/api/collection/<addr>/tokens`;
-  `/create?chain=&address=&tokenId=&standard=` opens the wizard filled in); `pictures.ts` keeps our own small WebP copy of every picture the worker
+  `/create?chain=&address=&tokenId=&standard=` opens the wizard filled in); `ens.ts` is ENS names as controllers, on Ethereum only (it took over ens8004.xyz): a worker reads
+  which name each bound ENS token is, whether anyone still controls it (`state`: ok, stranded by an
+  ENSv2 migration, wrapped, reminted, expired) and the name's manifest from its text records, one
+  batched call a name, into `ens_names`; `/api/manifest/<tokenContract>/<tokenId>` (what those
+  agents' URIs point at, ens8004.xyz's paths included, for good), `/api/ens/<name>` and
+  `/agents/<name>` answer from it, and an identity's view carries `ens`. The app's side is
+  `app/src/lib/ens.ts`: the wizard's "An ENS name" (`/create?ens=<name>`) works out the token and
+  standard, and the name's records are written from the app (v1 and v2 resolvers take writes differently); `pictures.ts` keeps our own small WebP copy of every picture the worker
   reads (`data/pictures`, served at `/pic/<key>.webp`; the API hands out that path once it exists). No request and no page view reads the chain; `stats.ts` = usage over the event log's fact columns and block timestamps for
   `/api/stats/*` and the `/stats` page (stats.adapterscan.com shows every chain combined, the page
   fanning out to each chain's API). `ratelimit.ts` = the public API's

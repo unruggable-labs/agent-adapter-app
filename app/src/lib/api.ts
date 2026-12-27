@@ -125,6 +125,20 @@ export interface Identity {
   registry?: { agentURI: string | null; agentWallet: Address | null; metadata?: Record<string, Hex>; registeredBy?: Address | null } | null;
   reputation: Reputation;
   trustBase: TrustBase | null;
+  /**
+   * Bound to an ENS name's token: the name, and whether anyone still controls that token. `state`
+   * is ok, or how the token stopped being anyone's - stranded (the name migrated to ENSv2),
+   * wrapped (wrapped after binding), reminted (its permissions changed), expired. `current` is
+   * the token the name is on now and who owns it; null when nobody does. Null for anything that
+   * isn't an ENS name; older indexers omit it.
+   */
+  ens?: {
+    name: string | null;
+    version: 1 | 2;
+    state: "ok" | "stranded" | "wrapped" | "reminted" | "expired";
+    current: { contract: Address; tokenId: string; standard: number; owner: Address } | null;
+    at: number;
+  } | null;
   /** Registered by the adapter before its v0.0.17 upgrade. That version emitted no UBID; this one is
    *  derived from the binding, as every UBID is. Older indexers omit it. */
   legacy?: boolean;
@@ -457,6 +471,8 @@ export const api = {
       designation: { ubid: Hex } | null;
       verified: boolean;
     } | null>(`/wallet/${address}`),
+  /** Tell the indexer a name's records were just written, so it reads them again now and not at its next round. Best effort. */
+  ensChanged: (name: string) => void get<unknown>(`/ens/${encodeURIComponent(name)}/changed`).catch(() => {}),
   /** Whether a cited transaction exists on this chain, as the indexer found it; null until it has checked. */
   txref: (hash: string) => get<{ hash: Hex; status: "found" | "missing" | null }>(`/txref/${hash}`),
 };

@@ -92,6 +92,40 @@ While the hub starts the mainnet sites show the plain shell (Caddy's `handle_err
 at most. To go back: disable the hub, re-enable the two units, restore the previous Caddyfile
 (`/etc/caddy/Caddyfile.bak.*`).
 
+## Retiring ens8004.xyz (once, needs sudo)
+
+ens8004.xyz was a separate app on this box (`/srv/ens8004`, the `ens8004` unit on port 3001,
+repo `unruggable-labs/ens-adapter-8004`). What it did is in Adapterscan now: the wizard binds ENS
+names, profiles say when a name's token has been left behind, and the hub serves the manifests
+(`indexer/src/ens.ts`). Two things of it have to keep working: the manifest URLs its agents carry
+on-chain, and links to `/agents/<name>`. `deploy/Caddyfile.adapter` has the block that does both.
+
+Before: the hub is deployed with this code, and has read the names. Check a few manifests
+against the old app while both are up, and that the worker is through its first pass:
+
+```bash
+T=0x57f1887a8bf19b14fc0df6fd9b2acc9af147ea85/107328901699101877549721854847554213171715851858477817684842555170872565097901
+diff <(curl -s https://ens8004.xyz/api/manifest/$T) <(curl -s https://adapterscan.com/api/manifest/$T) && echo same
+sqlite3 /srv/adapter/indexer/data/mainnet.sqlite "SELECT COUNT(*), SUM(name IS NULL) FROM ens_names"
+```
+
+Then:
+
+1. Remove ens8004's own `ens8004.xyz, www.ens8004.xyz { … }` block (and its
+   `178-105-235-22.sslip.io` fallback) from the top of `/etc/caddy/Caddyfile`. They are above the
+   adapterscan marker, so `setup.sh` leaves them alone, and Caddy won't take two blocks for a name.
+2. Put our block in and reload: run the "5/6 caddy site block" step of `deploy/setup.sh` (it
+   validates before it installs, and keeps a `.bak`).
+3. `sudo systemctl disable --now ens8004`. Its unit read `/etc/adapter.env` for `MAINNET_RPC_URL`;
+   nothing reads that file on its behalf any more.
+4. Move `ENSWHOIS_API_KEY` from `/etc/ens8004.env` to `/etc/adapter.env` and restart
+   `adapter-indexer@hub`. Without it enswhois allows 5 lookups a minute, which the worker stays under.
+5. In the old repo, switch off its deploy workflow (a push there would build and start it again),
+   and say in its README where it went.
+
+To go back: restore the `.bak` Caddyfile, `sudo systemctl enable --now ens8004`, reload Caddy.
+Its Postgres database and `/srv/ens8004` are left in place until you remove them.
+
 ## Mainnet
 
 The Ethereum proxy `0xde152AfB7db5373F34876E1499fbD893A82dD336` is on v0.0.17 since block
@@ -177,6 +211,8 @@ The monitor reads `status` and `failing` (the keys of the checks that fail, comm
 | `requests_<chain>` | Taking what the API asked to have read | `warn` past 60 s, never worse: an out-of-date card stays so when its profile is viewed |
 | `table_check_<chain>` | The check of rows against the registry (every minute) | `warn` past 180 s, never worse: the backstop isn't running |
 | `timestamps_<chain>` | The backfill of block times, when it is switched on | `warn` past 450 s, never worse |
+| `ens_mainnet` | The reading of ENS names behind bound tokens, whether anyone still controls each, and their manifests (every minute, Ethereum only) | `warn` past 150 s, never worse: new ENS-bound agents have no name or manifest yet, and a name that was stranded or changed hands isn't flagged. Also late while the enrichment allowance has no room for it |
+| `enswhois_mainnet` | api.enswhois.com, asked for the name behind a v1 ENS token (a hash, which the chain can't reverse) | `warn` after 3 failed lookups in a row, never worse: new v1 ENS-bound agents wait for their name and manifest. Everything already read is served as it is. Judged by how its last lookups went, not by a probe, since it is only asked when a new name turns up. `ENSWHOIS_API_KEY` in `/etc/adapter.env` lifts its 5-a-minute limit |
 | `tables` | The list tables the API reads | `fail`: they aren't built (a moment during a deploy, or the indexer hasn't started) |
 | `api` | The identities list, asked in process as a page asks it | `fail`: the API isn't answering lists |
 | `disk` | Space where the data lives | `warn` at 80%, `fail` at 90%: a full disk stops every write |

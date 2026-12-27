@@ -2,6 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import type { Address, Hex } from "viem";
 import { SqlAdvisories } from "./advisories.js";
+import { ENS_CHAIN_ID, SqlEns } from "./ens.js";
 import type { OrderKey } from "./projection.js";
 import { Tables } from "./readmodel.js";
 import type { ChainStatus } from "./runtime.js";
@@ -49,6 +50,15 @@ export class Requests {
     for (const r of rows) drop.run(kind, r.key);
     return rows.map((r) => r.key);
   }
+}
+
+/** An ENS token or name the API would like read now (ens.ts), and how it is written as a request's key. */
+export type EnsWant = { token: [Address, string] } | { name: string };
+const ensKeyOf = (what: EnsWant) => ("name" in what ? `n:${what.name}` : `t:${what.token[0].toLowerCase()}:${what.token[1]}`);
+function ensWantOf(key: string): EnsWant | null {
+  if (key.startsWith("n:")) return { name: key.slice(2) };
+  const m = /^t:(0x[0-9a-f]{40}):(\d{1,78})$/.exec(key);
+  return m ? { token: [m[1] as Address, m[2]] } : null;
 }
 
 /** A status older than this means the indexing process has stopped saying how it is. */
@@ -99,6 +109,8 @@ export function openChain(info: ChainFile, path: string, opts: { timeOf?: (order
   const views = new ViewReader(store, new SqlAdvisories(db));
   const requests = new Requests(asked);
   views.cardRequested = (id) => requests.ask("card", id.ubid);
+  const ens = info.chainId === ENS_CHAIN_ID ? { read: new SqlEns(db), want: (what: EnsWant) => requests.ask("ens", ensKeyOf(what)) } : undefined;
+  if (ens) views.ens = ens.read;
   const tokens = new SqlTokens(db, (address, ids) => { for (const id of ids) requests.ask("token", `${address}:${id}`); });
   const now = opts.now ?? Date.now;
 
@@ -126,6 +138,7 @@ export function openChain(info: ChainFile, path: string, opts: { timeOf?: (order
     views,
     tokens,
     readModel: new Tables(db),
+    ...(ens ? { ens } : {}),
     db,
     timeOf,
     status(): ChainStatus {
@@ -142,7 +155,8 @@ export function openChain(info: ChainFile, path: string, opts: { timeOf?: (order
 }
 
 /** The worker's side: what the API asked for since last time, handed to whoever reads cards and token names. */
-export function takeRequests(requests: Requests, act: { card(ubid: Hex): void; tokens(address: Address, ids: bigint[]): void }): void {
+export function takeRequests(requests: Requests, act: { card(ubid: Hex): void; tokens(address: Address, ids: bigint[]): void; ens?(what: EnsWant): void }): void {
+  if (act.ens) for (const key of requests.take("ens", 50)) { const what = ensWantOf(key); if (what) act.ens(what); }
   for (const ubid of requests.take("card", 100)) act.card(ubid as Hex);
   const byAddress = new Map<Address, bigint[]>();
   for (const key of requests.take("token", 500)) {

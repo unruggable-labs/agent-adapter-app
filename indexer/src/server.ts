@@ -15,7 +15,7 @@ import type { ApiChain } from "./service.js";
 import { healthResponse } from "./health.js";
 import type { ProjectionStore } from "./projection.js";
 import { overview as statsOverview, series as statsSeries } from "./stats.js";
-import { handleApi, toJson } from "./service.js";
+import { ensLanding, handleApi, toJson } from "./service.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const legacyUi = join(here, "..", "ui", "index.html");
@@ -228,8 +228,9 @@ export function startServer(chains: ServedChain[], port: number, opts: ServerOpt
     try {
       // ---- the API
       if (url.pathname.startsWith("/api/")) {
-        const { status, body, type } = await handleApi(scope, url.pathname.slice("/api/".length) + url.search);
+        const { status, body, type, headers } = await handleApi(scope, url.pathname.slice("/api/".length) + url.search);
         return send(status, type ?? "application/json", body, {
+          ...headers,
           "access-control-allow-origin": "*",
           "access-control-expose-headers": "retry-after, ratelimit-limit, ratelimit-remaining, ratelimit-reset",
         });
@@ -403,6 +404,13 @@ export function startServer(chains: ServedChain[], port: number, opts: ServerOpt
         if (n < 1 || n > files) return send(404, "text/plain", "no such sitemap");
         const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${paths.urls.slice((n - 1) * SITEMAP_URLS, n * SITEMAP_URLS).map((u) => `  <url><loc>${origin}${u}</loc></url>`).join("\n")}\n</urlset>\n`;
         return send(200, "application/xml", xml, headers);
+      }
+
+      // ---- /agents/<name>: an ENS name's agent, where ens8004.xyz had it. The profile if the name
+      // has one, the wizard opened on the name if it doesn't.
+      if ((m = /^\/agents\/([^/]+)\/?$/.exec(url.pathname))) {
+        const to = ensLanding(scope, m[1]);
+        if (to) return send(302, "text/plain", "", { location: to, "cache-control": "no-cache" });
       }
 
       // ---- the page shell, with tags for what the path is about
