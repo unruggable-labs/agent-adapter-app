@@ -178,8 +178,14 @@ what it can answer at once is set by how long an answer takes, and three things 
   question from many callers is worked out once. Each 200 has an `ETag`, and a caller who sends it
   back gets a 304 and no body. `Cache-Control` says a shared cache may hand an answer on for a few
   seconds (`s-maxage=5`); there is no such cache in front today, and Caddy keeps none.
-- **Stats answers are kept longer**, until the chain's event log changes (`keptStats`,
-  `indexer/src/service.ts`): each is a count over the whole log.
+- **Pages are kept the same way**: a page's HTML with its tags and plain summary, for the same five
+  seconds or until a file changes.
+- **Stats are counted from memory.** The event log's facts are read into memory once, a tenth of
+  a second, and again only when the log changes (`Facts`, `indexer/src/stats.ts`); every count is
+  then a loop over them. The SQL that says what each count means is still there, the tests hold
+  the two to the same answers, and a log past two million events is counted by the SQL. The
+  answers are also kept until the log changes (`keptStats`, `indexer/src/service.ts`), and the
+  page asks for a chain's whole view in one request (`/api/stats/page`).
 - **Several processes.** `API_WORKERS=2` in `/etc/adapter.env` makes each `adapter-api@` unit two
   processes on its one port (the kernel deals connections between them), so a slow answer holds up
   one of them and there are two threads. Each allows its share of a caller's rate limit. A file

@@ -417,6 +417,11 @@ describe("a chain with ENS names", () => {
       expect(((await (await fetch(manifestAt)).json()) as { name: string }).name).toBe("Alpha.eth");
       expect((await fetch(`${at}/api/ens/a..b`)).headers.get("etag")).toBeNull();
 
+      // A page is kept the same way, and comes back the same.
+      const page = await (await fetch(`${at}/ens`)).text();
+      expect(page).toContain("<");
+      expect(await (await fetch(`${at}/ens`)).text()).toBe(page);
+
       // Given to the indexer, the name is read again at the next round though nothing else is due.
       w.texts.set("alpha.eth", { display: "ALPHA.eth" });
       runtime.ens!.want(taken[0]);

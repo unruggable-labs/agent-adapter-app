@@ -93,13 +93,18 @@ export interface ServerOptions {
  *
  * Kept by the bytes they take, the oldest dropped first. Only a 200 to a GET is kept, and nothing
  * whose asking is itself the point (`ens/<name>/changed`).
+ *
+ * The pages are kept the same way (`keptPages`): a page's HTML is the built shell with the tags
+ * and the plain summary for what the path is about, which is a few lookups and a list - ten to
+ * twenty milliseconds - and the same for everyone who asks for that path on that site.
  */
 const KEEP_ANSWER_MS = 5_000;
 const KEEP_ANSWER_BYTES = 48 * 1024 * 1024;
-class KeptAnswers {
-  private readonly kept = new Map<string, { at: number; epochs: string; bytes: number; answer: ApiResponse & { etag: string } }>();
+class Kept5s<T> {
+  private readonly kept = new Map<string, { at: number; epochs: string; bytes: number; value: T }>();
   private bytes = 0;
 
+  /** What says an answer for these chains is still good, or null where nothing can (a chain answered from memory). */
   private epochsOf(scope: ServedChain[]): string | null {
     let out = "";
     for (const c of scope) {
@@ -109,26 +114,41 @@ class KeptAnswers {
     return out;
   }
 
-  async answer(scope: ServedChain[], subpath: string, make: () => Promise<ApiResponse>): Promise<ApiResponse & { etag?: string }> {
+  get(scope: ServedChain[], key: string): T | undefined {
     const epochs = this.epochsOf(scope);
-    if (epochs === null || /\/changed(\?|$)/.test(subpath)) return make();
-    const key = `${scope.map((c) => c.slug).join(",")}|${subpath}`;
     const had = this.kept.get(key);
-    const now = Date.now();
-    if (had && had.epochs === epochs && now - had.at < KEEP_ANSWER_MS) return had.answer;
-    const made = await make();
-    if (made.status !== 200) return made;
-    const answer = { ...made, etag: etagOf(made.body) };
-    const bytes = Buffer.byteLength(made.body) + key.length;
+    return had && epochs !== null && had.epochs === epochs && Date.now() - had.at < KEEP_ANSWER_MS ? had.value : undefined;
+  }
+
+  put(scope: ServedChain[], key: string, value: T, size: number): void {
+    const epochs = this.epochsOf(scope);
+    if (epochs === null) return;
+    const had = this.kept.get(key);
     if (had) this.bytes -= had.bytes;
+    const bytes = size + key.length;
     this.kept.delete(key);
-    this.kept.set(key, { at: now, epochs, bytes, answer });
+    this.kept.set(key, { at: Date.now(), epochs, bytes, value });
     this.bytes += bytes;
     for (const [oldKey, old] of this.kept) {
       if (this.bytes <= KEEP_ANSWER_BYTES) break;
       this.kept.delete(oldKey);
       this.bytes -= old.bytes;
     }
+  }
+}
+
+class KeptAnswers {
+  private readonly kept = new Kept5s<ApiResponse & { etag: string }>();
+
+  async answer(scope: ServedChain[], subpath: string, make: () => Promise<ApiResponse>): Promise<ApiResponse & { etag?: string }> {
+    if (/\/changed(\?|$)/.test(subpath)) return make();
+    const key = `${scope.map((c) => c.slug).join(",")}|${subpath}`;
+    const had = this.kept.get(scope, key);
+    if (had) return had;
+    const made = await make();
+    if (made.status !== 200) return made;
+    const answer = { ...made, etag: etagOf(made.body) };
+    this.kept.put(scope, key, answer, Buffer.byteLength(made.body));
     return answer;
   }
 }
@@ -212,6 +232,7 @@ export function startServer(chains: ServedChain[], port: number, opts: ServerOpt
   });
   const limiter = new RateLimiter(undefined, undefined, opts.workers ?? 1);
   const keptAnswers = opts.keepAnswers ? new KeptAnswers() : null;
+  const keptPages = opts.keepAnswers ? new Kept5s<string>() : null;
   // Our own calls to another of our sites go with the key, so the box isn't limited by itself.
   const ownKey: Record<string, string> = process.env.ADAPTER_API_KEY ? { "x-adapterscan-key": process.env.ADAPTER_API_KEY } : {};
 
@@ -271,7 +292,10 @@ export function startServer(chains: ServedChain[], port: number, opts: ServerOpt
     const cls = limitClassOf(url.pathname, url.search);
     const verdict = cls ? limiter.check(limiter.callerOf(req), cls) : null;
     const limited = verdict ? limitHeaders(verdict) : {};
+    // Set once the request is known to be for a page: the HTML it is answered with is kept under this.
+    let pageKey: string | null = null;
     const send = (status: number, type: string, body: string | Buffer, extra: Record<string, string> = {}) => {
+      if (pageKey && keptPages && status === 200 && type === "text/html" && typeof body === "string") keptPages.put(scopeFor(host), pageKey, body, Buffer.byteLength(body));
       res.writeHead(status, { "content-type": type, ...limited, ...extra });
       res.end(body);
     };
@@ -504,7 +528,15 @@ export function startServer(chains: ServedChain[], port: number, opts: ServerOpt
         if (to) return send(302, "text/plain", "", { location: to, "cache-control": "no-cache" });
       }
 
-      // ---- the page shell, with tags for what the path is about
+      // ---- the page shell, with tags for what the path is about. Kept a moment, like an API answer:
+      // the same for everyone asking for this path on this site.
+      if (keptPages && req.method === "GET" && url.pathname.length <= 200) {
+        // The stats host's page is about the chains its link names; nothing else in a page comes from the query.
+        const key = `${origin}|${url.pathname}|${url.searchParams.get("chains") ?? ""}`;
+        const had = keptPages.get(scope, key);
+        if (had !== undefined) return send(200, "text/html", had);
+        pageKey = key;
+      }
       const built = shell();
       if (!built) {
         if (url.pathname === "/" || url.pathname === "/index.html") return send(200, "text/html", readFileSync(legacyUi, "utf8"));

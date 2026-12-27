@@ -52,6 +52,7 @@ async function routes(): Promise<string[]> {
     "/api/ens",
     `/identity/${one.ubid}`,
     "/",
+    `/api/stats/page?bucket=day&from=${now - 30 * 86400}&to=${now}&chain=${one.chain}`,
     `/api/stats/overview?from=${now - 30 * 86400}&to=${now}&chain=${one.chain}`,
     `/api/stats/series?metric=identities&bucket=day&from=${now - 30 * 86400}&to=${now}&chain=${one.chain}`,
   ];

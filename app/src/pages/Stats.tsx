@@ -150,18 +150,9 @@ export function StatsPage({ chains: offered, allChains = false }: { chains: Netw
         chains.map(async (c) => {
           const s = statsApi(statsSourceFor(c));
           try {
-            const [overview, claims, registrations, identities, attestations, projects, newProjects, newWallets, activeWallets] = await Promise.all([
-              s.overview(window),
-              s.series("claims", bucket, window),
-              s.series("registrations", bucket, window),
-              s.series("identities", bucket, window),
-              s.series("attestations", bucket, window, { type: true }),
-              s.projects({ ...window }),
-              s.series("projects", bucket, window),
-              s.series("users", bucket, window),
-              s.series("activeUsers", bucket, window),
-            ]);
-            return { c, overview, claims, registrations, identities, attestations, newProjects, newWallets, activeWallets, projects: projects.items.map((r) => ({ ...r, chain: c })), ok: true as const };
+            // One request a chain: the overview, the seven series and the projects come together.
+            const { overview, series, projects } = await s.page(bucket, window);
+            return { c, overview, claims: series.claims, registrations: series.registrations, identities: series.identities, attestations: series.attestations, newProjects: series.projects, newWallets: series.users, activeWallets: series.activeUsers, projects: projects.items.map((r) => ({ ...r, chain: c })), ok: true as const };
           } catch {
             return { c, ok: false as const };
           }

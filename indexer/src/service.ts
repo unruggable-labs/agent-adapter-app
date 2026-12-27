@@ -1,9 +1,8 @@
 import type { Address, Hex } from "viem";
 import type { DatabaseSync } from "node:sqlite";
-import { statement } from "./statements.js";
 import { addressView, attestationView, collectionView, ensAgents, findIdentity, listAttestations, listCollections, listCollectionTokens, listIdentities, search, viewOf, type ChainScope } from "./queries.js";
 import type { ChainStatus } from "./runtime.js";
-import { BUCKETS, METRICS, overview as statsOverview, projects as statsProjects, projectsCsv, series as statsSeries, windowFrom, type Bucket, type Metric, type ProjectRow } from "./stats.js";
+import { BUCKETS, logVersion, METRICS, overview as statsOverview, projects as statsProjects, projectsCsv, series as statsSeries, windowFrom, type Bucket, type Metric, type ProjectRow } from "./stats.js";
 import { ATTESTATION_TYPE_NAMES } from "./ubid.js";
 import { normalize } from "viem/ens";
 import type { EnsRecord } from "./ens.js";
@@ -20,6 +19,7 @@ import type { EnsRecord } from "./ens.js";
  *    manifest/<tokenContract>/<tokenId> · ens · ens/<name> · ens/<name>/changed (ENS names as controllers, ens.ts)
  *    ens-names/<address> is answered by server.ts: it asks enswhois (ens-names.ts), and nothing here leaves the file
  *    attestation/<id> · stats/overview?from&to · stats/series?metric&bucket&from&to&by&project · stats/projects?...[&format=csv]
+ *    stats/page?from&to&bucket (the overview, the page's seven series and its projects, in one)
  *  `identities` and `attestations` answer a page: { items, total, offset, limit }, 25 rows unless
  *  `limit` says otherwise (at most 200). See queries.ts. They used to answer the whole registry
  *  with no query string; at tens of thousands of records that was one request costing as much as
@@ -60,8 +60,8 @@ export interface ApiResponse {
  * and a half of this one thread, and the stats page asks for twenty-seven of them at a time, again
  * every minute it is open: six seconds of work a look, during which nothing else was answered.
  * The counts only change when the chain's log does, so an answer is kept while the log is as it
- * was (its number of events and its last block: a new event adds, a reorg takes away) and for
- * ten minutes at most, which is how long a block newly given its timestamp can go unseen.
+ * was (stats.ts, `logVersion`: its events, its last block, its blocks still waiting for a time)
+ * and for ten minutes at most.
  *
  * `staleMs` is for a running server (server.ts sets it): past keeping, an answer is still handed
  * out once more while its replacement is worked out after the response, so the page never waits
@@ -70,10 +70,6 @@ export interface ApiResponse {
  */
 export const statsKeeping = { freshMs: 10 * 60_000, staleMs: 0, most: 2_000 };
 const statsKept = new Map<string, { version: string; at: number; value: unknown; refreshing: boolean }>();
-const logVersion = (db: DatabaseSync): string => {
-  const r = statement(db, "SELECT COUNT(*) AS n, MAX(block_number) AS last FROM events").get() as { n: number; last: number | null };
-  return `${r.n}:${r.last}`;
-};
 function keptStats<T>(db: DatabaseSync, key: string, make: () => T): T {
   const version = logVersion(db);
   const now = Date.now();
@@ -295,6 +291,21 @@ export async function handleApi(all: ApiChain[], subpath: string): Promise<ApiRe
     // Kept until the chain has new events (see `keptStats`). CSV is a download, made each time.
     const kept = <T,>(make: () => T): T => (params.get("format") === "csv" ? make() : keptStats(db, `${c.slug}|${arg}|${window.from}|${window.to}|${[...params].filter(([k]) => k !== "from" && k !== "to" && k !== "chain").sort().join("&")}`, make));
     if (arg === "overview") return { status: 200, body: toJson({ ...kept(() => statsOverview(db, c.store, window)), indexed: c.status(), generatedAt: Math.floor(Date.now() / 1000) }) };
+    // Everything the stats page shows for one chain, in one answer: it used to be nine requests a
+    // chain, twenty-seven a look, which a visitor's own fair-use allowance didn't stretch to.
+    if (arg === "page") {
+      const bucket = (params.get("bucket") ?? "day") as Bucket;
+      if (!BUCKETS.includes(bucket)) return { status: 400, body: toJson({ error: "unknown bucket", buckets: BUCKETS }) };
+      const made = kept(() => {
+        const one = (metric: Metric) => statsSeries(db, metric, bucket, window);
+        return {
+          overview: statsOverview(db, c.store, window),
+          series: { claims: one("claims"), registrations: one("registrations"), identities: one("identities"), attestations: statsSeries(db, "attestations", bucket, window, { type: true }), projects: one("projects"), users: one("users"), activeUsers: one("activeUsers") },
+          projects: statsProjects(db, c.store, c.views, { window, limit: 500, offset: 0 }),
+        };
+      });
+      return { status: 200, body: toJson({ ...made, overview: { ...made.overview, indexed: c.status(), generatedAt: Math.floor(Date.now() / 1000) } }) };
+    }
     if (arg === "series") {
       const metric = (params.get("metric") ?? "identities") as Metric;
       const bucket = (params.get("bucket") ?? "day") as Bucket;

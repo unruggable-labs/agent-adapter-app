@@ -64,7 +64,7 @@ tooltips kept to the fewest sentences that do the job.
   enswhois with our key, for the wizard's list. The app's side is
   `app/src/lib/ens.ts`: the wizard's "An ENS name" (`/create?ens=<name>`) works out the token and
   standard, and the name's records are written from the app (v1 and v2 resolvers take writes differently); `pictures.ts` keeps our own small WebP copy of every picture the worker
-  reads (`data/pictures`, served at `/pic/<key>.webp`; the API hands out that path once it exists). No request and no page view reads the chain; `stats.ts` = usage over the event log's fact columns and block timestamps for
+  reads (`data/pictures`, served at `/pic/<key>.webp`; the API hands out that path once it exists). No request and no page view reads the chain; `stats.ts` = usage over the event log's fact columns and block timestamps (counted from the facts held in memory; the SQL beside them says what each count means and the tests hold the two equal) for
   `/api/stats/*` and the `/stats` page (stats.adapterscan.com shows every chain combined, the page
   fanning out to each chain's API). `ratelimit.ts` = the public API's
   per-caller fair-use limit (the box and ADAPTER_API_KEY exempt). `server.ts` also serves the built

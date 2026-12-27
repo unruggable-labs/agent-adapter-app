@@ -7,10 +7,18 @@ import type { ViewReader } from "./views.js";
 
 /**
  * How used is the adapter: counts over the event log, by time. Every answer is a window of time
- * on one chain; the page combines chains in the browser. The queries read the event log's fact
- * columns and block timestamps (eventlog.ts) and nothing else, so they are plain SQL and stay
- * fast as the log grows. Events whose block has no timestamp yet (the backfill after an upgrade)
- * fall outside every window until it reaches them.
+ * on one chain; the page combines chains in the browser. They are counts of the event log's fact
+ * columns and block timestamps (eventlog.ts) and nothing else. Events whose block has no timestamp
+ * yet (the backfill after an upgrade) fall outside every window until it reaches them.
+ *
+ * Two ways to the same numbers. The SQL (`seriesSql`, `overviewSql`, `projectCountsSql`) is what
+ * a count means, written once and plainly. But each is a pass over the whole log - a tenth of a
+ * second to a second on the box - and the stats page needs dozens, on the API's one thread. So the
+ * log's facts are read into memory once (`Facts`), a pass of a few tens of milliseconds redone
+ * only when the log changes, and every count is then a loop over them: milliseconds. `series`,
+ * `overview` and `projects` answer from the facts, and from the SQL for a log too long to hold
+ * (`MAX_FACT_EVENTS`). The tests ask both and require the same answers - keep that true when a
+ * count changes: change the SQL, then the facts.
  */
 
 export type Bucket = "day" | "week" | "month";
@@ -124,6 +132,18 @@ export function series(
   window: Window,
   by?: { type: true } | { projects: Address[] },
 ): { metric: Metric; bucket: Bucket; from: number; to: number; series: Series[] } {
+  const facts = factsOf(db);
+  return facts ? seriesFacts(facts, metric, bucket, window, by) : seriesSql(db, metric, bucket, window, by);
+}
+
+/** `series`, as SQL: what each count means. */
+export function seriesSql(
+  db: DatabaseSync,
+  metric: Metric,
+  bucket: Bucket,
+  window: Window,
+  by?: { type: true } | { projects: Address[] },
+): { metric: Metric; bucket: Bucket; from: number; to: number; series: Series[] } {
   const m = metricSql(metric);
   const t = bucketExpr(bucket);
   const where = "b.timestamp >= ? AND b.timestamp < ?";
@@ -192,23 +212,48 @@ export interface Figure {
   prior: number;
 }
 
+/** What an overview takes from the log: how to count a metric in a window, and the log's own span. */
+interface LogCounts {
+  count(metric: Metric, w: Window): number;
+  newProjects(w: Window): number;
+  span: { first: number | null; last: number | null };
+  unstamped: number;
+  events: number;
+}
+
+function logCountsSql(db: DatabaseSync): LogCounts {
+  return {
+    count: (metric, w) => {
+      const m = metricSql(metric);
+      return (db.prepare(`SELECT ${m.count} AS v FROM ${m.from} WHERE b.timestamp >= ? AND b.timestamp < ?`).get(w.from, w.to) as { v: number }).v;
+    },
+    newProjects: (w) =>
+      (db.prepare(`SELECT COUNT(*) AS v FROM (SELECT e.bound_address, MIN(b.timestamp) AS first FROM events e JOIN blocks b ON b.number = e.block_number WHERE e.bound_address IS NOT NULL AND e.event_name IN (${list(CREATING)}) GROUP BY e.bound_address) WHERE first >= ? AND first < ?`).get(w.from, w.to) as { v: number }).v,
+    span: db.prepare("SELECT MIN(b.timestamp) AS first, MAX(b.timestamp) AS last FROM events e JOIN blocks b ON b.number = e.block_number").get() as { first: number | null; last: number | null },
+    unstamped: (db.prepare("SELECT COUNT(DISTINCT e.block_number) AS n FROM events e JOIN blocks b ON b.number = e.block_number WHERE b.timestamp IS NULL").get() as { n: number }).n,
+    events: (db.prepare("SELECT COUNT(*) AS n FROM events").get() as { n: number }).n,
+  };
+}
+
 /** The tiles: each metric over the window and over the window before it, plus the all-time totals. */
 export function overview(db: DatabaseSync, store: StoreView, window: Window) {
+  const facts = factsOf(db);
+  return overviewFrom(facts ? logCountsFacts(facts) : logCountsSql(db), store, window);
+}
+
+/** `overview`, from the SQL. */
+export function overviewSql(db: DatabaseSync, store: StoreView, window: Window) {
+  return overviewFrom(logCountsSql(db), store, window);
+}
+
+function overviewFrom({ count, newProjects, span, unstamped, events }: LogCounts, store: StoreView, window: Window) {
   const len = window.to - window.from;
   const prior: Window = { from: window.from - len, to: window.from };
-  const count = (metric: Metric, w: Window): number => {
-    const m = metricSql(metric);
-    return (db.prepare(`SELECT ${m.count} AS v FROM ${m.from} WHERE b.timestamp >= ? AND b.timestamp < ?`).get(w.from, w.to) as { v: number }).v;
-  };
-  const newProjects = (w: Window): number =>
-    (db.prepare(`SELECT COUNT(*) AS v FROM (SELECT e.bound_address, MIN(b.timestamp) AS first FROM events e JOIN blocks b ON b.number = e.block_number WHERE e.bound_address IS NOT NULL AND e.event_name IN (${list(CREATING)}) GROUP BY e.bound_address) WHERE first >= ? AND first < ?`).get(w.from, w.to) as { v: number }).v;
-  const span = db.prepare("SELECT MIN(b.timestamp) AS first, MAX(b.timestamp) AS last FROM events e JOIN blocks b ON b.number = e.block_number").get() as { first: number | null; last: number | null };
   // A window before the first event has nothing in it ("All" always has one before it): not asked, which halves the work.
   const empty = (w: Window) => span.first === null || w.to <= span.first;
   const figures: Record<string, Figure> = {};
   for (const metric of METRICS) figures[metric] = { value: empty(window) ? 0 : count(metric, window), prior: empty(prior) ? 0 : count(metric, prior) };
   figures.projects = { value: empty(window) ? 0 : newProjects(window), prior: empty(prior) ? 0 : newProjects(prior) };
-  const unstamped = (db.prepare("SELECT COUNT(DISTINCT e.block_number) AS n FROM events e JOIN blocks b ON b.number = e.block_number WHERE b.timestamp IS NULL").get() as { n: number }).n;
   return {
     from: window.from,
     to: window.to,
@@ -218,7 +263,7 @@ export function overview(db: DatabaseSync, store: StoreView, window: Window) {
       registered: store.registryCounts().registered,
       projects: store.registryCounts().projects,
       attestations: store.counts().attestations,
-      events: (db.prepare("SELECT COUNT(*) AS n FROM events").get() as { n: number }).n,
+      events,
       firstEvent: span.first,
       lastEvent: span.last,
       /** Event blocks still waiting for a timestamp - the figures above miss them until the backfill reaches them. */
@@ -265,6 +310,24 @@ export interface ProjectsQuery {
  * quiet identities costs nothing here.
  */
 export function projects(db: DatabaseSync, store: StoreView, views: ViewReader, q: ProjectsQuery): { items: ProjectRow[]; total: number; offset: number; limit: number } {
+  const facts = factsOf(db);
+  return projectsFrom(facts ? facts.projects() : projectCountsSql(db), store, views, q);
+}
+
+/** `projects`, from the SQL. */
+export function projectsSql(db: DatabaseSync, store: StoreView, views: ViewReader, q: ProjectsQuery): { items: ProjectRow[]; total: number; offset: number; limit: number } {
+  return projectsFrom(projectCountsSql(db), store, views, q);
+}
+
+/** What the projects table takes from the log, a project (a bound address) at a time. */
+interface ProjectCounts {
+  counts: { address: Address; identities: number; first_seen: number | null; last_event: number | null }[];
+  registered: Map<Address, number>;
+  statements: Map<Address, { n: number; attesters: number }>;
+  lastAny: Map<Address, number | null>;
+}
+
+function projectCountsSql(db: DatabaseSync): ProjectCounts {
   const counts = db
     .prepare(
       `SELECT e.bound_address AS address, COUNT(DISTINCT e.ubid) AS identities, MIN(b.timestamp) AS first_seen, MAX(b.timestamp) AS last_event
@@ -282,6 +345,10 @@ export function projects(db: DatabaseSync, store: StoreView, views: ViewReader, 
   const lastAny = new Map(
     (db.prepare(`SELECT COALESCE(e.bound_address, p.bound_address) AS address, MAX(b.timestamp) AS last FROM events e LEFT JOIN ${BOUND_OF} p ON p.ubid = e.ubid JOIN blocks b ON b.number = e.block_number WHERE COALESCE(e.bound_address, p.bound_address) IS NOT NULL GROUP BY address`).all() as { address: Address; last: number | null }[]).map((r) => [r.address, r.last]),
   );
+  return { counts, registered, statements, lastAny };
+}
+
+function projectsFrom({ counts, registered, statements, lastAny }: ProjectCounts, store: StoreView, views: ViewReader, q: ProjectsQuery): { items: ProjectRow[]; total: number; offset: number; limit: number } {
 
   // From the store: standards, and reputation for the identities that have any statement.
   const byProject = new Map<Address, { standards: Set<string>; ubids: Hex[]; sample: Hex }>();
@@ -380,3 +447,329 @@ export function windowFrom(p: URLSearchParams, now = Math.floor(Date.now() / 100
 const EARLIEST = 1_420_070_400;
 /** The most points a series fills: 20 years of days. */
 const MAX_BUCKETS = 7_500;
+
+// ------------------------------------------------------------------------------ the facts
+
+/** The bucket a time falls in, by name - what `bucketExpr` makes of it in SQL. Worked out once a day there is. */
+const bucketNames: Record<Bucket, Map<number, string>> = { day: new Map(), week: new Map(), month: new Map() };
+function bucketOf(ts: number, bucket: Bucket): string {
+  const day = Math.floor(ts / 86400);
+  const names = bucketNames[bucket];
+  let name = names.get(day);
+  if (name === undefined) names.set(day, (name = startOfBucket(new Date(day * 86_400_000), bucket).toISOString().slice(0, 10)));
+  return name;
+}
+
+/** Past this many events the facts aren't held in memory and the counts are the SQL's, slower and the same. */
+export const MAX_FACT_EVENTS = 2_000_000;
+
+/**
+ * What the log is now, cheaply: how many events, the last block, and how many blocks still wait
+ * for a timestamp (the backfill gives a block its time without adding an event). A count made
+ * from the log is good while this is the same.
+ */
+export function logVersion(db: DatabaseSync): string {
+  // The two counts are a pass over each table - a couple of milliseconds, which is more than a
+  // count from the facts takes. So they are made again only when the file may have changed:
+  // SQLite counts the commits other connections make (data_version) and the rows this one has
+  // changed (total_changes), and neither moves otherwise.
+  const moved = db.prepare("SELECT total_changes() AS own").get() as { own: number };
+  const others = db.prepare("PRAGMA data_version").get() as { data_version: number };
+  const mark = `${others.data_version}:${moved.own}`;
+  const had = versions.get(db);
+  if (had && had.mark === mark) return had.version;
+  const e = db.prepare("SELECT COUNT(*) AS n, MAX(block_number) AS last FROM events").get() as { n: number; last: number | null };
+  const b = db.prepare("SELECT COUNT(*) AS n FROM blocks WHERE timestamp IS NULL").get() as { n: number };
+  const version = `${e.n}:${e.last}:${b.n}`;
+  versions.set(db, { mark, version });
+  return version;
+}
+const versions = new WeakMap<DatabaseSync, { mark: string; version: string }>();
+
+const held = new WeakMap<DatabaseSync, { version: string; facts: Facts | null }>();
+/** The log's facts in memory, read again when the log has changed. Null for a log too long to hold. */
+export function factsOf(db: DatabaseSync): Facts | null {
+  const version = logVersion(db);
+  const had = held.get(db);
+  if (had && had.version === version) return had.facts;
+  const facts = Number(version.slice(0, version.indexOf(":"))) > MAX_FACT_EVENTS ? null : new Facts(db);
+  held.set(db, { version, facts });
+  return facts;
+}
+
+/** An event's facts. `ts` is null when its block has no timestamp yet; `block` says whether it has a row in `blocks` at all. */
+interface Fact {
+  number: number;
+  ts: number | null;
+  block: boolean;
+  name: string;
+  ubid: string | null;
+  bound: string | null;
+  actor: string | null;
+  type: number | null;
+}
+
+/** Something a metric counts: when, what makes two of them the same one (for a count of distinct things), and whose it is. */
+interface Counted {
+  ts: number | null;
+  /** The thing counted once however often it appears; null is not counted, as SQL's COUNT(DISTINCT x) skips NULL. */
+  one?: string | null;
+  /** The bound address a split by project puts it under. */
+  project: string | null | undefined;
+  type?: number | null;
+}
+
+const CREATES = new Set(CREATING);
+const LINKS = new Set(WALLET_LINKS);
+/** Metrics that count distinct things, not rows. */
+const DISTINCT = new Set<Metric>(["identities", "claims", "references", "attesters", "active", "activeUsers"]);
+
+/**
+ * The event log's facts, in memory, in log order, and each metric's rows worked out from them
+ * once. Every method here says the same as the SQL it stands in for, NULLs and all: a join to
+ * `blocks` drops an event whose block has no row, a window drops one whose block has no time, a
+ * count of distinct things skips those with none.
+ */
+export class Facts {
+  private readonly rows: Fact[];
+  private readonly timeOf = new Map<number, number | null>();
+  /** UBID to the bound address it is counted under: the smallest it was ever given, as BOUND_OF says. */
+  private readonly boundOf = new Map<string, string>();
+  private readonly counted = new Map<Metric, Counted[]>();
+  private made: ProjectCounts | null = null;
+
+  constructor(db: DatabaseSync) {
+    const read = db
+      .prepare("SELECT e.block_number AS number, b.number AS block, b.timestamp AS ts, e.event_name AS name, e.ubid AS ubid, e.bound_address AS bound, e.actor AS actor, e.attestation_type AS type FROM events e LEFT JOIN blocks b ON b.number = e.block_number ORDER BY e.block_number, e.log_index")
+      .all() as { number: number; block: number | null; ts: number | null; name: string; ubid: string | null; bound: string | null; actor: string | null; type: number | null }[];
+    this.rows = read.map((r) => ({ number: r.number, ts: r.block === null ? null : r.ts, block: r.block !== null, name: r.name, ubid: r.ubid, bound: r.bound, actor: r.actor, type: r.type }));
+    for (const r of this.rows) {
+      if (r.block) this.timeOf.set(r.number, r.ts);
+      if (r.ubid !== null && r.bound !== null) {
+        const had = this.boundOf.get(r.ubid);
+        if (had === undefined || r.bound < had) this.boundOf.set(r.ubid, r.bound);
+      }
+    }
+  }
+
+  /** The first block each key appears in, among the rows that pass. */
+  private firstBlock(key: (r: Fact) => string | null, pass: (r: Fact) => boolean): Map<string, number> {
+    const first = new Map<string, number>();
+    for (const r of this.rows) {
+      if (!pass(r)) continue;
+      const k = key(r);
+      // In log order, so the first seen is the smallest block.
+      if (k !== null && !first.has(k)) first.set(k, r.number);
+    }
+    return first;
+  }
+
+  /** The rows a metric counts, each joined to its block: `metricSql`, row for row. */
+  private of(metric: Metric): Counted[] {
+    const had = this.counted.get(metric);
+    if (had) return had;
+    const out: Counted[] = [];
+    const joined = (r: Fact) => r.block;
+    const under = (ubid: string | null) => (ubid === null ? undefined : this.boundOf.get(ubid));
+    /** Each UBID at the first block it has a passing event in: every passing event of its in that block. */
+    const firsts = (pass: (r: Fact) => boolean, project: (r: Fact) => string | null | undefined) => {
+      const first = this.firstBlock((r) => r.ubid, pass);
+      for (const r of this.rows) if (pass(r) && r.ubid !== null && first.get(r.ubid) === r.number && joined(r)) out.push({ ts: r.ts, one: r.ubid, project: project(r) });
+    };
+    switch (metric) {
+      case "identities":
+        firsts((r) => CREATES.has(r.name), (r) => r.bound);
+        break;
+      case "claims":
+        firsts((r) => r.name === "CounterfactualAgentRegistered", (r) => r.bound);
+        break;
+      case "references": {
+        const created = new Set<string>();
+        for (const r of this.rows) if (r.ubid !== null && CREATES.has(r.name)) created.add(r.ubid);
+        firsts((r) => r.name === "Attested" && r.ubid !== null && !created.has(r.ubid), (r) => under(r.ubid));
+        break;
+      }
+      case "registrations":
+        for (const r of this.rows) if (r.name === "AgentBound" && joined(r)) out.push({ ts: r.ts, project: r.bound });
+        break;
+      case "attestations":
+        for (const r of this.rows) if (r.name === "Attested" && joined(r)) out.push({ ts: r.ts, project: under(r.ubid), type: r.type });
+        break;
+      case "revocations":
+        for (const r of this.rows) if (r.name === "AttestationRevoked" && joined(r)) out.push({ ts: r.ts, project: under(r.ubid) });
+        break;
+      case "attesters":
+        for (const r of this.rows) if (r.name === "Attested" && joined(r)) out.push({ ts: r.ts, one: r.actor, project: under(r.ubid) });
+        break;
+      case "wallets":
+        for (const r of this.rows) if (LINKS.has(r.name) && joined(r)) out.push({ ts: r.ts, project: r.bound });
+        break;
+      case "active":
+        for (const r of this.rows) if (joined(r)) out.push({ ts: r.ts, one: r.ubid, project: under(r.ubid) });
+        break;
+      case "projects":
+        // One a project, at the block its first identity came to be - if that block has a row.
+        for (const [bound, number] of this.firstBlock((r) => r.bound, (r) => CREATES.has(r.name))) if (this.timeOf.has(number)) out.push({ ts: this.timeOf.get(number)!, project: bound });
+        break;
+      case "users":
+        for (const [, number] of this.firstBlock((r) => r.actor, () => true)) if (this.timeOf.has(number)) out.push({ ts: this.timeOf.get(number)!, project: undefined });
+        break;
+      case "activeUsers":
+        for (const r of this.rows) if (r.actor !== null && joined(r)) out.push({ ts: r.ts, one: r.actor, project: r.bound });
+        break;
+    }
+    // Only what has a time is ever counted, and in time order a window is a stretch of them.
+    const timed = out.filter((i) => i.ts !== null).sort((x, y) => (x.ts as number) - (y.ts as number));
+    this.counted.set(metric, timed);
+    return timed;
+  }
+
+  /** Where a window starts and ends in a metric's rows, which are in time order. */
+  private static range(items: Counted[], w: Window): [number, number] {
+    const at = (t: number) => {
+      let lo = 0;
+      let hi = items.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if ((items[mid].ts as number) < t) lo = mid + 1;
+        else hi = mid;
+      }
+      return lo;
+    };
+    return [at(w.from), at(w.to)];
+  }
+
+  count(metric: Metric, w: Window): number {
+    const items = this.of(metric);
+    const [from, to] = Facts.range(items, w);
+    if (!DISTINCT.has(metric)) return to - from;
+    const seen = new Set<string>();
+    for (let i = from; i < to; i++) {
+      const one = items[i].one;
+      if (one !== null && one !== undefined) seen.add(one);
+    }
+    return seen.size;
+  }
+
+  /**
+   * A metric per bucket in the window, and per key within it where `key` gives one. Buckets with
+   * nothing are left out, as GROUP BY leaves them. `rows` counts rows whatever the metric counts
+   * (the split by type does).
+   */
+  points(metric: Metric, bucket: Bucket, w: Window, key?: (i: Counted) => string | null | undefined, rows = false): Map<string, Point[]> {
+    const items = this.of(metric);
+    const [from, to] = Facts.range(items, w);
+    const distinct = !rows && DISTINCT.has(metric);
+    const groups = new Map<string, Map<string, { n: number; seen: Set<string> | null }>>();
+    for (let n = from; n < to; n++) {
+      const i = items[n];
+      const k = key ? key(i) : "";
+      if (k === null || k === undefined) continue;
+      const t = bucketOf(i.ts as number, bucket);
+      let byTime = groups.get(k);
+      if (!byTime) groups.set(k, (byTime = new Map()));
+      let cell = byTime.get(t);
+      if (!cell) byTime.set(t, (cell = { n: 0, seen: distinct ? new Set() : null }));
+      if (!cell.seen) cell.n++;
+      else if (i.one !== null && i.one !== undefined) cell.seen.add(i.one);
+    }
+    // Rows are in time order, so each key's buckets were met in order.
+    return new Map([...groups].map(([k, byTime]) => [k, [...byTime].map(([t, cell]) => ({ t, v: cell.seen ? cell.seen.size : cell.n }))]));
+  }
+
+  newProjects(w: Window): number {
+    let n = 0;
+    for (const c of this.projects().counts) if (c.first_seen !== null && c.first_seen >= w.from && c.first_seen < w.to) n++;
+    return n;
+  }
+
+  span(): { first: number | null; last: number | null } {
+    let first: number | null = null;
+    let last: number | null = null;
+    for (const r of this.rows) {
+      if (r.ts === null) continue;
+      if (first === null || r.ts < first) first = r.ts;
+      if (last === null || r.ts > last) last = r.ts;
+    }
+    return { first, last };
+  }
+
+  unstamped(): number {
+    const blocks = new Set<number>();
+    for (const r of this.rows) if (r.block && r.ts === null) blocks.add(r.number);
+    return blocks.size;
+  }
+
+  get events(): number {
+    return this.rows.length;
+  }
+
+  /** `projectCountsSql`, from the facts. */
+  projects(): ProjectCounts {
+    if (this.made) return this.made;
+    const min = (a: number | null, b: number | null) => (b === null ? a : a === null || b < a ? b : a);
+    const max = (a: number | null, b: number | null) => (b === null ? a : a === null || b > a ? b : a);
+    const created = new Map<string, { ubids: Set<string>; first: number | null; last: number | null }>();
+    const registered = new Map<string, Set<string>>();
+    const stated = new Map<string, { n: number; actors: Set<string> }>();
+    const lastAny = new Map<string, number | null>();
+    for (const r of this.rows) {
+      const under = r.ubid === null ? undefined : this.boundOf.get(r.ubid);
+      if (r.bound !== null && CREATES.has(r.name) && r.block) {
+        const c = created.get(r.bound) ?? { ubids: new Set<string>(), first: null, last: null };
+        if (r.ubid !== null) c.ubids.add(r.ubid);
+        c.first = min(c.first, r.ts);
+        c.last = max(c.last, r.ts);
+        created.set(r.bound, c);
+      }
+      if (r.name === "AgentBound" && r.bound !== null) {
+        const set = registered.get(r.bound) ?? new Set<string>();
+        if (r.ubid !== null) set.add(r.ubid);
+        registered.set(r.bound, set);
+      }
+      if (r.name === "Attested" && under !== undefined) {
+        const s = stated.get(under) ?? { n: 0, actors: new Set<string>() };
+        s.n++;
+        if (r.actor !== null) s.actors.add(r.actor);
+        stated.set(under, s);
+      }
+      const address = r.bound ?? under;
+      if (address !== undefined && address !== null && r.block) lastAny.set(address, max(lastAny.get(address) ?? null, r.ts));
+    }
+    this.made = {
+      // In address order, as GROUP BY gives them: the table's sort is stable, so ties come out the same either way.
+      counts: [...created].sort(([a], [b]) => (a < b ? -1 : 1)).map(([address, c]) => ({ address: address as Address, identities: c.ubids.size, first_seen: c.first, last_event: c.last })),
+      registered: new Map([...registered].map(([a, set]) => [a as Address, set.size])),
+      statements: new Map([...stated].map(([a, s]) => [a as Address, { n: s.n, attesters: s.actors.size }])),
+      lastAny: lastAny as Map<Address, number | null>,
+    };
+    return this.made;
+  }
+}
+
+function logCountsFacts(facts: Facts): LogCounts {
+  return { count: (metric, w) => facts.count(metric, w), newProjects: (w) => facts.newProjects(w), span: facts.span(), unstamped: facts.unstamped(), events: facts.events };
+}
+
+/** `seriesSql`, from the facts. */
+function seriesFacts(facts: Facts, metric: Metric, bucket: Bucket, window: Window, by?: { type: true } | { projects: Address[] }): { metric: Metric; bucket: Bucket; from: number; to: number; series: Series[] } {
+  const out: Series[] = [{ key: "total", points: fill(facts.points(metric, bucket, window).get("") ?? [], bucket, window) }];
+  if (by && "type" in by && metric === "attestations") {
+    // By type it is always a count of rows; a type the adapter has no name for goes by its number. In type order, as the SQL gives them.
+    // (A statement with no type would be a series called "null", first, as NULL sorts: SQL says so, so this does.)
+    const order = (k: string) => (k === "null" ? -1 : Number(k));
+    const byType = [...facts.points(metric, bucket, window, (i) => String(i.type ?? null), true)].sort((a, b) => order(a[0]) - order(b[0]));
+    const named = new Map<string, Point[]>();
+    // Two types can share a name only if the names table says so; then their points are one series, as groupBy makes them.
+    for (const [type, pts] of byType) {
+      const name = (type === "null" ? undefined : ATTESTATION_TYPE_NAMES[Number(type)]) ?? type;
+      named.set(name, [...(named.get(name) ?? []), ...pts]);
+    }
+    for (const [name, pts] of named) out.push({ key: name, points: fill(pts, bucket, window) });
+  } else if (by && "projects" in by && by.projects.length) {
+    const wanted = new Set(by.projects.map((a) => a.toLowerCase()));
+    const got = facts.points(metric, bucket, window, (i) => (i.project !== null && i.project !== undefined && wanted.has(i.project) ? i.project : null));
+    for (const a of by.projects) out.push({ key: a.toLowerCase(), points: fill(got.get(a.toLowerCase()) ?? [], bucket, window) });
+  }
+  return { metric, bucket, from: window.from, to: window.to, series: out };
+}

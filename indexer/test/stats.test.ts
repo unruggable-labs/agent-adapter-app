@@ -3,7 +3,7 @@ import type { Address, Hex, PublicClient } from "viem";
 import { EventLog, type StoredEvent } from "../src/eventlog.js";
 import { ProjectionStore } from "../src/projection.js";
 import { handleApi, statsKeeping, type ApiChain } from "../src/service.js";
-import { fill, overview, projects, projectsCsv, series, windowFrom } from "../src/stats.js";
+import { BUCKETS, factsOf, fill, METRICS, overview, overviewSql, projects, projectsCsv, projectsSql, series, seriesSql, windowFrom } from "../src/stats.js";
 import { AttestationType, computeAttestationId, computeUbid, Standard } from "../src/ubid.js";
 import { ViewCache } from "../src/views.js";
 
@@ -110,6 +110,59 @@ describe("stats", () => {
     expect(o.totals).toMatchObject({ identities: 4, registered: 1, projects: 2, attestations: 2, events: 8, blocksWithoutTimestamp: 0 });
   });
 
+  it("the facts in memory say what the SQL says, for every metric, bucket, window and split", () => {
+    const { log, store, views } = world();
+    const db = log.connection;
+    // More of the awkward kinds: a statement about a UBID nothing created, a wallet link, a second
+    // creating event in a UBID's first block, a project's later identity, an event with no UBID.
+    const extra: StoredEvent[] = [];
+    let block = 20;
+    const push = (day: number, eventName: string, args: Record<string, unknown>, logIndex = 0) => {
+      if (logIndex === 0) block++;
+      extra.push({ blockNumber: BigInt(block), logIndex, blockHash: h(block), blockTimestamp: T0 + day * DAY + 7200, eventName, args });
+    };
+    const u = (bound: Address, tokenId: bigint) => computeUbid(CHAIN, ADAPTER, Standard.ERC721, bound, tokenId);
+    const ghost = u(OTHER, 99n);
+    push(9, "Attested", { attester: ALICE, attestationType: AttestationType.STAR, ubid: ghost, attestationId: h(901), variant: ZERO32, data: "0x01" });
+    push(9, "Attested", { attester: BOB, attestationType: AttestationType.RATING, ubid: ghost, attestationId: h(902), variant: ZERO32, data: "0x50" }, 1);
+    push(10, "CounterfactualAgentRegistered", { ubid: u(OTHER, 5n), boundAddress: OTHER, tokenId: 5n, standard: Standard.ERC721, emitter: ALICE, agentURI: null, metadata: [] });
+    push(10, "CounterfactualAgentURISet", { ubid: u(OTHER, 5n), boundAddress: OTHER, tokenId: 5n, standard: Standard.ERC721, emitter: ALICE, agentURI: "ipfs://x" }, 1);
+    push(12, "WalletUBIDSet", { account: BOB, setBy: BOB, ubid: u(PUNKS, 1n), standard: Standard.ERC721, boundAddress: PUNKS, tokenId: 1n });
+    push(13, "CounterfactualAgentWalletSet", { ubid: u(PUNKS, 2n), boundAddress: PUNKS, tokenId: 2n, standard: Standard.ERC721, emitter: ALICE, newWallet: BOB });
+    push(40, "Attested", { attester: BOB, attestationType: AttestationType.STAR, ubid: u(OTHER, 5n), attestationId: h(903), variant: ZERO32, data: "0x01" });
+    log.append(extra, { number: BigInt(block), hash: h(block), timestamp: T0 + 40 * DAY + 7200 });
+    for (const ev of extra) store.apply(ev);
+    // A block still waiting for its time: its events are in no window, and it is counted as waiting.
+    db.prepare("UPDATE blocks SET timestamp = NULL WHERE number = ?").run(block - 1);
+
+    const facts = factsOf(db)!;
+    expect(facts.events).toBe((db.prepare("SELECT COUNT(*) AS n FROM events").get() as { n: number }).n);
+    const windows = [win(0, 6), win(3, 4), win(-5, 60), win(9, 14), { from: T0 + 3601, to: T0 + 4 * DAY + 3600 }, win(100, 130)];
+    const noSplit = new Set(["projects", "users"]); // the SQL has no project column for these two
+    let asked = 0;
+    for (const w of windows) {
+      for (const metric of METRICS) {
+        for (const bucket of BUCKETS) {
+          expect(series(db, metric, bucket, w), `${metric} ${bucket}`).toEqual(seriesSql(db, metric, bucket, w));
+          expect(series(db, metric, bucket, w, { type: true }), `${metric} ${bucket} by type`).toEqual(seriesSql(db, metric, bucket, w, { type: true }));
+          if (!noSplit.has(metric)) expect(series(db, metric, bucket, w, { projects: [PUNKS, OTHER, ALICE] }), `${metric} ${bucket} by project`).toEqual(seriesSql(db, metric, bucket, w, { projects: [PUNKS, OTHER, ALICE] }));
+          asked += 3;
+        }
+      }
+      expect(overview(db, store, w)).toEqual(overviewSql(db, store, w));
+      for (const q of [{}, { active: true }, { sort: "identities" as const, dir: "asc" as const }, { registration: "registered" as const }]) {
+        expect(projects(db, store, views, { window: w, limit: 50, offset: 0, ...q })).toEqual(projectsSql(db, store, views, { window: w, limit: 50, offset: 0, ...q }));
+      }
+    }
+    expect(asked).toBeGreaterThan(500);
+    // The numbers aren't all nothing: the comparison compared something.
+    expect(overview(db, store, win(-5, 60)).figures).toMatchObject({ identities: { value: 5 }, references: { value: 1 }, wallets: { value: 1 }, attestations: { value: 5 } });
+    // A new event is a new log: the facts are read again.
+    log.append([{ blockNumber: 500n, logIndex: 0, blockHash: h(500), blockTimestamp: T0 + 2 * DAY, eventName: "CounterfactualAgentRegistered", args: { ubid: u(OTHER, 6n), boundAddress: OTHER, tokenId: 6n, standard: Standard.ERC721, emitter: BOB, agentURI: null, metadata: [] } }], { number: 500n, hash: h(500), timestamp: T0 + 2 * DAY });
+    expect(factsOf(db)).not.toBe(facts);
+    expect(series(db, "identities", "day", win(0, 6))).toEqual(seriesSql(db, "identities", "day", win(0, 6)));
+  });
+
   it("an overview before the first event asks nothing and says nothing", () => {
     const { log, store } = world();
     // "All" starts at the first event, so the window before it is always empty.
@@ -132,6 +185,15 @@ describe("stats", () => {
       log.append([ev], { number: BigInt(block), hash: h(block), timestamp: T0 + 5 * DAY });
     };
     expect(await total()).toBe(4);
+    // The page's one request is the same answers as the nine it stands for.
+    const q = `from=${T0}&to=${T0 + 10 * DAY}`;
+    const ask = async (p: string) => JSON.parse((await handleApi([chain], p)).body);
+    const whole = await ask(`stats/page?bucket=week&${q}`);
+    for (const metric of ["claims", "registrations", "identities", "projects", "users", "activeUsers"]) expect(whole.series[metric], metric).toEqual(await ask(`stats/series?metric=${metric}&bucket=week&${q}`));
+    expect(whole.series.attestations).toEqual(await ask(`stats/series?metric=attestations&bucket=week&by=type&${q}`));
+    expect(whole.projects).toEqual(await ask(`stats/projects?limit=500&${q}`));
+    expect(whole.overview.figures).toEqual((await ask(`stats/overview?${q}`)).figures);
+    expect((await handleApi([chain], `stats/page?bucket=year&${q}`)).status).toBe(400);
     another(100, 50n);
     // A new event: asked again, the count is the new one.
     expect(await total()).toBe(5);
