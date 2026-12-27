@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { ChartLegend, LineChart, type ChartSeries } from "../components/chart";
 import { ChainIcon } from "../components/chains";
-import { Empty, EventDate, MultiSelect, Pager, Skeleton, StandardBadge, Tip } from "../components/ui";
+import { Empty, EventDate, MultiSelect, Pager, Skeleton, SkeletonRows, StandardBadge, Tip } from "../components/ui";
 import { statsApi, type ProjectRow, type StatsBucket, type StatsOverview, type StatsSeries } from "../lib/api";
 import { fmt, statsSourceFor, explorerOriginFor, NETWORKS, STANDARD_NAMES, type NetworkId } from "../lib/chain";
 import { usePageParam } from "../lib/url";
@@ -92,6 +92,8 @@ export function StatsPage({ chains: offered, allChains = false }: { chains: Netw
   // Lines taken off the attestations chart, by key, so a busy kind doesn't flatten the quiet ones.
   const [hidden, setHidden] = useState<string[]>(initial.hidden);
   const [data, setData] = useState<Loaded | null>(null);
+  /** The view `data` was loaded for (see `view`). */
+  const [loadedView, setLoadedView] = useState<string | null>(null);
   const [firstEvent, setFirstEvent] = useState<number | null>(null);
   const [error, setError] = useState(false);
 
@@ -129,6 +131,8 @@ export function StatsPage({ chains: offered, allChains = false }: { chains: Netw
   // Auto: days for anything up to two months, weeks up to about a year, months beyond - so "All" on a young chain still shows a shape.
   const span = now - from;
   const bucket: StatsBucket = bucketChoice !== "auto" ? bucketChoice : span <= 60 * DAY ? "day" : span <= 400 * DAY ? "week" : "month";
+
+  const view = `${chains.join(",")}|${bucket}|${range}`;
 
   useEffect(() => {
     let cancelled = false;
@@ -175,6 +179,7 @@ export function StatsPage({ chains: offered, allChains = false }: { chains: Netw
       }
       if (loaded.failed.length === chains.length && chains.length > 0) setError(true);
       setData(loaded);
+      setLoadedView(view);
       // "All" starts at the first event any selected chain has. Learned from the first answer, then applied.
       const firsts = Object.values(loaded.overview).map((o) => o.totals.firstEvent).filter((t): t is number => t !== null);
       if (firsts.length) setFirstEvent(Math.min(...firsts));
@@ -210,13 +215,18 @@ export function StatsPage({ chains: offered, allChains = false }: { chains: Netw
     };
   }, [compare.map(pickKey).join(","), bucket, from, now]);
 
-  const figures = useMemo(() => sumFigures(data ? Object.values(data.overview) : []), [data]);
+  // What's on screen is for the view it was asked for. Change the range, the bucket or the chains
+  // and the figures are loading again until that view's answer is in - not the last view's numbers
+  // sitting there as if nothing had happened. The half-minute refresh of the same view swaps in place.
+  const shown = loadedView === view ? data : null;
+
+  const figures = useMemo(() => sumFigures(shown ? Object.values(shown.overview) : []), [shown]);
   const chart = useMemo<ChartSeries[]>(() => {
-    if (!data) return [];
+    if (!shown) return [];
     const sum = (byChain: Record<NetworkId, StatsSeries>) => sumSeries(Object.values(byChain).map((s) => s.series[0].points));
-    const total = sum(data.identities);
-    const claims = sum(data.claims);
-    const regs = sum(data.registrations);
+    const total = sum(shown.identities);
+    const claims = sum(shown.claims);
+    const regs = sum(shown.registrations);
     const run = (pts: { t: string; v: number }[]) => (cumulative ? pts.reduce<{ t: string; v: number }[]>((acc, p) => [...acc, { t: p.t, v: (acc[acc.length - 1]?.v ?? 0) + p.v }], []) : pts);
     if (compare.length === 0)
       return [
@@ -229,17 +239,17 @@ export function StatsPage({ chains: offered, allChains = false }: { chains: Netw
     compare.forEach((c, i) => {
       const sr = compareSeries[pickKey(c)];
       const byT = new Map((sr?.points ?? []).map((p) => [p.t, p.v]));
-      const row = data.projects.find((r) => r.chain === c.chain && r.address === c.address);
+      const row = shown.projects.find((r) => r.chain === c.chain && r.address === c.address);
       const label = `${row?.name ?? `${c.address.slice(0, 8)}…${c.address.slice(-4)}`}${allChains && c.chain ? ` · ${NETWORKS[c.chain].label}` : ""}`;
       lines.push({ key: pickKey(c), label, color: COMPARE_COLORS[i % COMPARE_COLORS.length], points: run(total.map((p) => ({ t: p.t, v: byT.get(p.t) ?? 0 }))) });
     });
     return lines;
-  }, [data, cumulative, compare, compareSeries, allChains, withTotal]);
+  }, [shown, cumulative, compare, compareSeries, allChains, withTotal]);
 
   // Statements by kind, every chain added up, on the total's buckets. A kind nobody used is a flat line at zero.
   const statements = useMemo<(ChartSeries & { count: number })[]>(() => {
-    if (!data) return [];
-    const all = Object.values(data.attestations);
+    if (!shown) return [];
+    const all = Object.values(shown.attestations);
     const of = (key: string) => sumSeries(all.map((s) => s.series.find((x) => x.key === key)?.points ?? []));
     const total = of("total");
     const run = (pts: { t: string; v: number }[]) => (cumulative ? pts.reduce<{ t: string; v: number }[]>((acc, p) => [...acc, { t: p.t, v: (acc[acc.length - 1]?.v ?? 0) + p.v }], []) : pts);
@@ -249,20 +259,20 @@ export function StatsPage({ chains: offered, allChains = false }: { chains: Netw
       return { key, label, color, points: run(pts), count: pts.reduce((a, p) => a + p.v, 0), ...(whole ? { whole: true } : {}) };
     };
     return [line("total", "All attestations", "var(--accent)", true), ...ATTESTATION_KINDS.map((k) => line(k.key, k.label, k.color))];
-  }, [data, cumulative]);
+  }, [shown, cumulative]);
 
   // Growth: new projects, and wallets - new ones and the ones that did something - every chain added up.
   const growth = useMemo(() => {
-    if (!data) return null;
+    if (!shown) return null;
     const total = (by: Record<NetworkId, StatsSeries>) => sumSeries(Object.values(by).map((s) => s.series[0]?.points ?? []));
     const run = (pts: { t: string; v: number }[]) => (cumulative ? pts.reduce<{ t: string; v: number }[]>((acc, p) => [...acc, { t: p.t, v: (acc[acc.length - 1]?.v ?? 0) + p.v }], []) : pts);
     const line = (key: string, label: string, color: string, pts: { t: string; v: number }[], add = true): ChartSeries & { count: number } => ({ key, label, color, points: add ? run(pts) : pts, count: pts.reduce((a, p) => a + p.v, 0) });
     return {
-      projects: [line("projects", "New projects", "var(--accent)", total(data.newProjects))],
+      projects: [line("projects", "New projects", "var(--accent)", total(shown.newProjects))],
       // Active wallets can't be added up over time: the same wallet is active in many weeks. Cumulative shows the new ones alone.
-      wallets: [line("new", "New wallets", "var(--c-blue)", total(data.newWallets)), ...(cumulative ? [] : [line("active", "Active wallets", "var(--c-emerald)", total(data.activeWallets), false)])],
+      wallets: [line("new", "New wallets", "var(--c-blue)", total(shown.newWallets)), ...(cumulative ? [] : [line("active", "Active wallets", "var(--c-emerald)", total(shown.activeWallets), false)])],
     };
-  }, [data, cumulative]);
+  }, [shown, cumulative]);
 
   const toggleCompare = (pick: Pick) =>
     setCompare((cur) => (cur.some((c) => pickKey(c) === pickKey(pick)) ? cur.filter((c) => pickKey(c) !== pickKey(pick)) : cur.length >= MAX_COMPARE ? cur : [...cur, pick]));
@@ -306,20 +316,20 @@ export function StatsPage({ chains: offered, allChains = false }: { chains: Netw
       )}
 
       {error && <div className="callout callout-warn" style={{ marginBottom: 14 }}><b>Can't reach the indexer{chains.length > 1 ? "s" : ""}.</b> Retrying automatically.</div>}
-      {data && data.failed.length > 0 && !error && (
-        <div className="callout callout-warn" style={{ marginBottom: 14 }}><b>{data.failed.map((c) => NETWORKS[c].label).join(", ")} didn't answer.</b> The figures below leave {data.failed.length === 1 ? "it" : "them"} out.</div>
+      {shown && shown.failed.length > 0 && !error && (
+        <div className="callout callout-warn" style={{ marginBottom: 14 }}><b>{shown.failed.map((c) => NETWORKS[c].label).join(", ")} didn't answer.</b> The figures below leave {shown.failed.length === 1 ? "it" : "them"} out.</div>
       )}
 
       <div className="stat-panels stats-tiles">
-        <Tile label="Identities" tip="UBIDs brought into being in the window: a counterfactual claim or an ERC-8004 registration, whichever came first." figure={figures.identities} loading={!data} />
-        <Tile label="ERC-8004 registrations" tip="Agents minted on the shared registry through the adapter." figure={figures.registrations} loading={!data} />
-        <Tile href={`${explorerOriginFor(chains[0] ?? offered[0])}/identities?registration=claimed&from=${from}&to=${now}${chains.length ? `&chain=${chains.join(",")}` : ""}`} label="Counterfactual registrations" tip="First explicit counterfactual registration per identity in this window. Stars and other feedback are separate. Includes identities later minted as ERC-8004 agents." figure={figures.claims} loading={!data} />
-        <Tile label="Referenced-only identities" tip="Distinct UBIDs first mentioned in feedback in this window that still have no identity record. Stars can reference a UBID, but do not register it." figure={figures.references} loading={!data} href={`${explorerOriginFor(chains[0] ?? offered[0])}/attestations?resolution=unresolved&from=${from}&to=${now}${chains.length ? `&chain=${chains.join(",")}` : ""}`} />
-        <Tile label="Attestations" tip="Stars, ratings, reviews, transaction records and account confirmations that verified." figure={figures.attestations} loading={!data} />
-        <Tile label="Attesters" tip="Distinct addresses that made a statement in the window." figure={figures.attesters} loading={!data} />
-        <Tile label="Wallet links" tip="Agents naming an operating wallet, and wallets pointing back at an agent." figure={figures.wallets} loading={!data} />
-        <Tile label="New projects" tip="Collections and contracts whose first identity appeared in the window." figure={figures.projects} loading={!data} />
-        <Tile label="Active identities" tip="UBIDs touched by any event in the window." figure={figures.active} loading={!data} />
+        <Tile label="Identities" tip="UBIDs brought into being in the window: a counterfactual claim or an ERC-8004 registration, whichever came first." figure={figures.identities} loading={!shown} />
+        <Tile label="ERC-8004 registrations" tip="Agents minted on the shared registry through the adapter." figure={figures.registrations} loading={!shown} />
+        <Tile href={`${explorerOriginFor(chains[0] ?? offered[0])}/identities?registration=claimed&from=${from}&to=${now}${chains.length ? `&chain=${chains.join(",")}` : ""}`} label="Counterfactual registrations" tip="First explicit counterfactual registration per identity in this window. Stars and other feedback are separate. Includes identities later minted as ERC-8004 agents." figure={figures.claims} loading={!shown} />
+        <Tile label="Referenced-only identities" tip="Distinct UBIDs first mentioned in feedback in this window that still have no identity record. Stars can reference a UBID, but do not register it." figure={figures.references} loading={!shown} href={`${explorerOriginFor(chains[0] ?? offered[0])}/attestations?resolution=unresolved&from=${from}&to=${now}${chains.length ? `&chain=${chains.join(",")}` : ""}`} />
+        <Tile label="Attestations" tip="Stars, ratings, reviews, transaction records and account confirmations that verified." figure={figures.attestations} loading={!shown} />
+        <Tile label="Attesters" tip="Distinct addresses that made a statement in the window." figure={figures.attesters} loading={!shown} />
+        <Tile label="Wallet links" tip="Agents naming an operating wallet, and wallets pointing back at an agent." figure={figures.wallets} loading={!shown} />
+        <Tile label="New projects" tip="Collections and contracts whose first identity appeared in the window." figure={figures.projects} loading={!shown} />
+        <Tile label="Active identities" tip="UBIDs touched by any event in the window." figure={figures.active} loading={!shown} />
       </div>
 
       <div className="card" style={{ marginBottom: 14 }}>
@@ -340,8 +350,8 @@ export function StatsPage({ chains: offered, allChains = false }: { chains: Netw
             <button className="btn btn-ghost btn-sm" onClick={() => setCompare([])}>Clear</button>
           </div>
         )}
-        {data ? <LineChart series={chart} /> : <div className="chart-empty" style={{ height: 280 }}><Skeleton w="40%" /></div>}
-        {data && Object.values(data.overview).some((o) => o.totals.blocksWithoutTimestamp > 0) && (
+        {shown ? <LineChart series={chart} /> : <div className="chart-empty" style={{ height: 280 }}><Skeleton w="40%" /></div>}
+        {shown && Object.values(shown.overview).some((o) => o.totals.blocksWithoutTimestamp > 0) && (
           <p className="hint" style={{ margin: "8px 0 0" }}>Some older blocks are still being dated by the indexer; they join the chart as that finishes.</p>
         )}
       </div>
@@ -349,9 +359,9 @@ export function StatsPage({ chains: offered, allChains = false }: { chains: Netw
       <div className="card" style={{ marginBottom: 14 }}>
         <div className="row spread wrap" style={{ marginBottom: 8 }}>
           <div className="section-label" style={{ margin: 0 }}>Attestations per {bucket}{cumulative ? ", cumulative" : ""}</div>
-          {data && <span className="t3 small">Counts are for this window. Click a line to hide it.</span>}
+          {shown && <span className="t3 small">Counts are for this window. Click a line to hide it.</span>}
         </div>
-        {data && (
+        {shown && (
           <div className="row wrap" style={{ gap: 6, marginBottom: 10 }}>
             {statements.map((s) => {
               const on = !hidden.includes(s.key);
@@ -363,7 +373,7 @@ export function StatsPage({ chains: offered, allChains = false }: { chains: Netw
             })}
           </div>
         )}
-        {data ? <LineChart series={statements.filter((s) => !hidden.includes(s.key))} /> : <div className="chart-empty" style={{ height: 280 }}><Skeleton w="40%" /></div>}
+        {shown ? <LineChart series={statements.filter((s) => !hidden.includes(s.key))} /> : <div className="chart-empty" style={{ height: 280 }}><Skeleton w="40%" /></div>}
       </div>
 
       <div className="card" style={{ marginBottom: 14 }}>
@@ -393,7 +403,7 @@ export function StatsPage({ chains: offered, allChains = false }: { chains: Netw
         </p>
       </div>
 
-      <ProjectsTable rows={data?.projects ?? null} allChains={allChains} window={window} compare={compare} onToggleCompare={toggleCompare} />
+      <ProjectsTable rows={shown?.projects ?? null} allChains={allChains} window={window} compare={compare} onToggleCompare={toggleCompare} />
 
       {data && (
         <p className="hint" style={{ marginTop: 12 }}>
@@ -571,7 +581,7 @@ function ProjectsTable({ rows, allChains, window, compare, onToggleCompare }: { 
                 </tr>
               );
             })}
-            {!rows && <tr className="is-static"><td colSpan={allChains ? 11 : 10}><div className="hint" style={{ padding: "24px 0", textAlign: "center" }}>Loading…</div></td></tr>}
+            {!rows && <SkeletonRows widths={Array.from({ length: allChains ? 11 : 10 }, (_, i) => (i === 0 ? 70 : 45))} rows={6} />}
             {rows && shown.length === 0 && <tr className="is-static"><td colSpan={allChains ? 11 : 10}><Empty kind={rows.length === 0 ? "none" : "search"}>{rows.length === 0 ? "No projects yet." : "Nothing matches these filters."}</Empty></td></tr>}
           </tbody>
         </table>
