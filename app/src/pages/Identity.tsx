@@ -98,6 +98,10 @@ export function IdentityPage({ ubid, tab }: { ubid: string; tab: Tab }) {
         // The file the agent's registration names didn't load. Say which, for whoever runs the project.
         // A registration that names no file is not a fault: nothing is said.
         const uri = (id.agentURI ?? id.registry?.agentURI ?? "").trim();
+        // A name's own manifest, and we haven't read the name yet: it's ours to build, and nothing is wrong.
+        if (uri.includes("/api/manifest/") && !id.ens) {
+          return <div className="callout" style={{ marginBottom: 16 }}><b>Reading this name's records.</b> The profile fills in once that's done. It takes a few minutes.</div>;
+        }
         return uri ? (
           <div className="callout callout-danger" style={{ marginBottom: 16 }}>
             <b>This agent's metadata file isn't loading.</b> We asked for <span className="mono" style={{ overflowWrap: "anywhere" }}>{uri}</span> and got no answer. If this is your project, check the file is live at that address. We'll show it once it answers.

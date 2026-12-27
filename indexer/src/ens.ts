@@ -309,6 +309,8 @@ export class EnsWorker {
   private readonly perRound: number;
   /** Tokens to read ahead of their turn: asked for by a request, or seen to have changed hands. */
   private readonly wanted = new Set<string>();
+  /** The last round left tokens unread. Unknown at the start, so yes. */
+  private behind = true;
   /** How asking enswhois has gone lately, for the health endpoint. */
   readonly enswhois = { lastOkAt: null as number | null, failures: 0, error: null as string | null };
 
@@ -321,6 +323,14 @@ export class EnsWorker {
     this.staleMs = opts.staleMs ?? 12 * 3_600_000;
     this.namelessMs = opts.namelessMs ?? 3_600_000;
     this.perRound = opts.perRound ?? 3;
+  }
+
+  /**
+   * There are tokens to read. The runtime keeps a little of the minute's enrichment allowance back
+   * while this is so: the card worker takes whatever the minute has left, and took all of it.
+   */
+  get waiting(): boolean {
+    return this.behind || this.wanted.size > 0;
   }
 
   /** Read this token now, not at its next turn. Only tokens of ENS contracts are taken. */
@@ -337,8 +347,9 @@ export class EnsWorker {
    * One round. `bound` is what identities are bound to (their contract, token id and standard) with
    * a way to ask who holds each as far as the holder worker has read: tokens of ENS contracts get
    * a row, and a row whose holder has since changed is read again. Returns how many rows it read.
+   * With `canRead` false it reads nothing and only works out whether there is anything to read.
    */
-  async round(bound: Iterable<{ contract: Address; tokenId: bigint; standard: number; holder?: () => { holder: Address | null; at: number } | null }>): Promise<number> {
+  async round(bound: Iterable<{ contract: Address; tokenId: bigint; standard: number; holder?: () => { holder: Address | null; at: number } | null }>, canRead = true): Promise<number> {
     const due: string[] = [];
     const late: [string, number][] = [];
     let probe: Address | null = null;
@@ -361,9 +372,14 @@ export class EnsWorker {
       else if (heldBy(b.holder, row)) due.push(key);
       else if (now - row.at > (row.name ? this.staleMs : this.namelessMs)) late.push([key, row.at]);
     }
-    if (probe) await this.probe(probe).catch((e) => this.fail(`${probe}`, e));
     late.sort((a, b) => a[1] - b[1]);
-    const take = [...new Set([...this.wanted, ...due, ...late.map(([k]) => k)])].slice(0, this.perRound);
+    const all = [...new Set([...this.wanted, ...due, ...late.map(([k]) => k)])];
+    if (!canRead) {
+      this.behind = all.length > 0;
+      return 0;
+    }
+    if (probe) await this.probe(probe).catch((e) => this.fail(`${probe}`, e));
+    const take = all.slice(0, this.perRound);
     let read = 0;
     for (const key of take) {
       const [contract, tokenId] = key.split(":") as [Address, string];
@@ -378,6 +394,7 @@ export class EnsWorker {
         if (e instanceof Unread) break;
       }
     }
+    this.behind = all.length > read;
     return read;
   }
 

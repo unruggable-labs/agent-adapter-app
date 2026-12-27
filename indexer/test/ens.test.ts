@@ -134,6 +134,26 @@ describe("the ENS worker", () => {
     expect(await ens.round([token])).toBe(0);
   });
 
+  it("says it has names waiting until they are read, and looks without reading when there's no room", async () => {
+    const w = world();
+    const token = w.v1("alpha", ALICE, {});
+    const { store, worker: ens } = worker(w);
+    // Before its first round it can't know, so it asks for room.
+    expect(ens.waiting).toBe(true);
+    // No room this minute: nothing is asked of the chain, and it still knows there's a name to read.
+    expect(await ens.round([token], false)).toBe(0);
+    expect(w.state.requests).toBe(0);
+    expect(store.byToken(token.contract, token.tokenId)).toBeNull();
+    expect(ens.waiting).toBe(true);
+    expect(await ens.round([token])).toBe(1);
+    expect(ens.waiting).toBe(false);
+    // Asked for by a request: waiting again until that's read.
+    ens.want(token.contract, token.tokenId);
+    expect(ens.waiting).toBe(true);
+    await ens.round([token]);
+    expect(ens.waiting).toBe(false);
+  });
+
   it("says a migrated v1 name is stranded, and where the name is now", async () => {
     const w = world();
     const token = w.v1("alpha", ENS_GRAVEYARD);

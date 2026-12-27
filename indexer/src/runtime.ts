@@ -84,6 +84,12 @@ export interface RuntimeOptions extends ChainInfo {
 }
 
 /**
+ * Requests of a minute's enrichment allowance the card worker leaves for the ENS worker while it
+ * has names to read (ens.ts): a round is three names, one or two requests each.
+ */
+const ENS_ROOM = 6;
+
+/**
  * The work a chain does without being asked, and how to tell that it still is: how old its last
  * success may be before that is late (`passSeconds`) and before it is a failure
  * (`maxAgeSeconds`), and whether the site is broken without it (`critical`) or only poorer.
@@ -225,7 +231,7 @@ export class ChainRuntime implements ChainInfo {
     // Chain facts around each identity are read by this worker, never on a request, and kept in the
     // network's SQLite file beside the event log so a restart starts warm.
     this.advisories = new AdvisoryStore(o.log?.connection ?? null);
-    this.views = new ViewCache(o.store, o.client, { ...(this.enrichmentMode === "events" ? { eventOnly: true, batch: 10, concurrency: 1, gapMs: 1000, backfillPerHour: o.cardBackfillPerHour ?? 0 } : {}), canReadRpc: () => this.enrichmentMode !== "off" && this.canReadRpc("enrichment"), rpcRoom: () => this.rpcRoom("enrichment"), ticked: () => this.ok("worker"), log: (line) => this.say(line) }, this.advisories);
+    this.views = new ViewCache(o.store, o.client, { ...(this.enrichmentMode === "events" ? { eventOnly: true, batch: 10, concurrency: 1, gapMs: 1000, backfillPerHour: o.cardBackfillPerHour ?? 0 } : {}), canReadRpc: () => this.enrichmentMode !== "off" && this.canReadRpc("enrichment"), rpcRoom: () => this.rpcRoom("enrichment") - (this.ensWorker?.waiting ? ENS_ROOM : 0), ticked: () => this.ok("worker"), log: (line) => this.say(line) }, this.advisories);
     if (o.store.chainId === ENS_CHAIN_ID) {
       const names = new EnsStore(o.log?.connection ?? null);
       const worker = new EnsWorker(names, o.ensSource ?? ensSourceFor(o.client), { staleMs: o.ensStaleMs, log: (line) => this.say(line), changed: (contract, tokenId) => this.manifestChanged(contract, tokenId) });
@@ -382,7 +388,9 @@ export class ChainRuntime implements ChainInfo {
    * allowance, and none when there isn't room for a row.
    */
   private async readEns(): Promise<void> {
-    if (!this.ensWorker || this.ensBusy || !this.canReadRpc("enrichment") || this.rpcRoom("enrichment") < 4) return;
+    if (!this.ensWorker || this.ensBusy) return;
+    // With no room this minute the round still looks at what is due, so the card worker leaves room in the next.
+    const room = this.canReadRpc("enrichment") && this.rpcRoom("enrichment") >= 4;
     this.ensBusy = true;
     try {
       const store = this.store;
@@ -392,8 +400,9 @@ export class ChainRuntime implements ChainInfo {
           if (!ACCOUNT_STANDARDS.has(id.standard)) yield { contract: id.boundAddress, tokenId: id.tokenId, standard: id.standard, holder: () => advisories.holder(id.ubid) };
         }
       };
-      await withRpcWorkload("enrichment", "ens", () => this.ensWorker!.round(bound()));
-      this.ok("ens");
+      await withRpcWorkload("enrichment", "ens", () => this.ensWorker!.round(bound(), room));
+      // Late only when there was something to read and no room to read it.
+      if (room || !this.ensWorker.waiting) this.ok("ens");
     } finally {
       this.ensBusy = false;
     }

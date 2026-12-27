@@ -83,9 +83,9 @@ export function EnsHolderSection({ id }: { id: Identity }) {
   if (!ens || ens.state !== "ok" || !ens.name) return null;
   return (
     <Section label={`${ens.name}'s records`}>
-      <p className="callout callout-warn" style={{ margin: "0 0 14px" }}>
+      <p className={`callout ${ens.version === 2 ? "callout-danger" : "callout-warn"}`} style={{ margin: "0 0 14px" }}>
         {ens.version === 2 ? (
-          <><b>Two things orphan this agent.</b> Changing who has permissions on {ens.name} gives the name a new token, and letting it expire leaves it with no owner. Either way nobody controls the agent afterwards. Selling or transferring the name is fine.</>
+          <><b>Orphan risk.</b> In ENSv2 changing who has permissions on the name gives it a new token ID - its agent registration will be lost. Selling or transferring the name is fine - the agent goes with it.</>
         ) : (
           <><b>Migrating {ens.name} to ENSv2 strands this agent.</b> The token it's bound to is locked away when the name migrates, and the agent can't be moved. After migrating you'd register the name again as a new agent.</>
         )}
