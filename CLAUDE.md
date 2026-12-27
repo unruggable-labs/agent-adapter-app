@@ -32,7 +32,10 @@ tooltips kept to the fewest sentences that do the job.
   Only the fold's own state (identities, statements, history) is in the indexer's memory;
   cards, holders and token lists are read from their rows. `npm run bench` (`scripts/bench.ts`)
   measures start and requests at a size; run it before and after changing how state is kept.
-  `/api/health` (`health.ts`, bearer `HEALTH_TOKEN`) is the outside monitor's: pass, warn or
+  The API process keeps each answer until a chain's file changes
+  (five seconds at most; stats until the log changes) and `API_WORKERS` makes it several processes on
+  the one port; `npm run loadtest` measures what it answers a second (deploy/README.md, "Many
+  requests at once"). `/api/health` (`health.ts`, bearer `HEALTH_TOKEN`) is the outside monitor's: pass, warn or
   fail per check; `/api/ready` is the open yes or no a deploy waits on. The event log is
   kept in SQLite (`eventlog.ts`, `data/<network>.sqlite`, `node:sqlite`, no native deps): a
   restart folds from the file and syncs from its checkpoint; a reorg truncates the log at the

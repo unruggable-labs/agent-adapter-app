@@ -14,6 +14,8 @@ import { EventLog } from "../src/eventlog.js";
 import { ProjectionStore, type LogEvent } from "../src/projection.js";
 import { openChain, Requests, requestsFile, takeRequests, type EnsWant } from "../src/reader.js";
 import { ChainRuntime } from "../src/runtime.js";
+import type { AddressInfo } from "node:net";
+import { startServer } from "../src/server.js";
 import { ensLanding, handleApi, type ApiChain } from "../src/service.js";
 import { computeUbid, Standard } from "../src/ubid.js";
 import { setFreshnessInterval } from "../src/statements.js";
@@ -395,6 +397,26 @@ describe("a chain with ENS names", () => {
       const taken: EnsWant[] = [];
       takeRequests(new Requests(new DatabaseSync(requestsFile(path))), { card: () => {}, tokens: () => {}, ens: (what) => taken.push(what) });
       expect(taken).toEqual([{ name: "alpha.eth" }]);
+      // A server over the file keeps an answer until the file changes: the same bytes, named, and
+      // a caller who has them is told so and not sent them again.
+      const server = startServer([file], 0, { keepAnswers: true });
+      await new Promise((r) => server.once("listening", r));
+      const at = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      const manifestAt = `${at}/api/manifest/${token.contract}/${token.tokenId}`;
+      const first = await fetch(`${at}/api/ens`);
+      const etag = first.headers.get("etag")!;
+      expect(first.status).toBe(200);
+      expect(etag).toMatch(/^"[\w-]+"$/);
+      expect(first.headers.get("cache-control")).toBe("public, max-age=0, s-maxage=5, stale-while-revalidate=30");
+      const again = await fetch(`${at}/api/ens`, { headers: { "if-none-match": etag } });
+      expect(again.status).toBe(304);
+      expect(await again.text()).toBe("");
+      expect((await fetch(`${at}/api/ens`, { headers: { "if-none-match": '"other"' } })).status).toBe(200);
+      // An answer with its own say on caching keeps it, and an error is neither kept nor named.
+      expect((await fetch(manifestAt)).headers.get("cache-control")).toBe("public, s-maxage=300, stale-while-revalidate=86400");
+      expect(((await (await fetch(manifestAt)).json()) as { name: string }).name).toBe("Alpha.eth");
+      expect((await fetch(`${at}/api/ens/a..b`)).headers.get("etag")).toBeNull();
+
       // Given to the indexer, the name is read again at the next round though nothing else is due.
       w.texts.set("alpha.eth", { display: "ALPHA.eth" });
       runtime.ens!.want(taken[0]);
@@ -402,6 +424,9 @@ describe("a chain with ENS names", () => {
       await internals.readEns();
       internals.stopped = true;
       expect((await both(`manifest/${token.contract}/${token.tokenId}`)).body.name).toBe("ALPHA.eth");
+      // The file changed, so the server's kept answer went with it.
+      expect(((await (await fetch(manifestAt)).json()) as { name: string }).name).toBe("ALPHA.eth");
+      server.close();
       runtime.stop();
     } finally {
       setFreshnessInterval(100);

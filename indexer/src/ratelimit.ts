@@ -44,9 +44,15 @@ export class RateLimiter {
   private readonly buckets = new Map<string, Bucket>();
   private lastSweep = 0;
 
+  /**
+   * `share`: how many processes answer for this site (serve.ts runs several, API_WORKERS). A
+   * caller's requests are dealt out among them and each counts only its own, so each allows its
+   * share of the allowance and the caller gets the whole of it between them.
+   */
   constructor(
     private readonly key: string | null = process.env.ADAPTER_API_KEY || null,
     private readonly now: () => number = Date.now,
+    private readonly share = 1,
   ) {}
 
   /** Who is asking: the address Caddy saw, or null for the box itself and our own key. */
@@ -59,7 +65,7 @@ export class RateLimiter {
 
   check(caller: string | null, cls: LimitClass): Verdict {
     if (caller === null) return { ok: true, exempt: true };
-    const rule = RULES[cls];
+    const rule = this.rule(cls);
     const t = this.now();
     this.sweep(t);
     const id = `${cls}:${caller}`;
@@ -68,9 +74,14 @@ export class RateLimiter {
     b.tokens = Math.min(rule.burst, b.tokens + (t - b.at) * perMs);
     b.at = t;
     this.buckets.set(id, b);
-    if (b.tokens < 1) return { ok: false, limit: rule.perMinute, retryAfterSeconds: Math.max(1, Math.ceil((1 - b.tokens) / perMs / 1000)) };
+    if (b.tokens < 1) return { ok: false, limit: RULES[cls].perMinute, retryAfterSeconds: Math.max(1, Math.ceil((1 - b.tokens) / perMs / 1000)) };
     b.tokens -= 1;
-    return { ok: true, exempt: false, limit: rule.perMinute, remaining: Math.floor(b.tokens), resetSeconds: Math.ceil((rule.burst - b.tokens) / perMs / 1000) };
+    return { ok: true, exempt: false, limit: RULES[cls].perMinute, remaining: Math.floor(b.tokens), resetSeconds: Math.ceil((rule.burst - b.tokens) / perMs / 1000) };
+  }
+
+  private rule(cls: LimitClass): Rule {
+    const whole = RULES[cls];
+    return this.share <= 1 ? whole : { perMinute: whole.perMinute / this.share, burst: Math.max(1, Math.ceil(whole.burst / this.share)) };
   }
 
   /** Allowances that have filled back up are forgotten, so the map holds only recent callers. */
@@ -78,7 +89,7 @@ export class RateLimiter {
     if (t - this.lastSweep < 60_000) return;
     this.lastSweep = t;
     for (const [id, b] of this.buckets) {
-      const rule = RULES[id.slice(0, id.indexOf(":")) as LimitClass];
+      const rule = this.rule(id.slice(0, id.indexOf(":")) as LimitClass);
       if (b.tokens + (t - b.at) * (rule.perMinute / 60_000) >= rule.burst) this.buckets.delete(id);
     }
   }

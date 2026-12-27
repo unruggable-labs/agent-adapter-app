@@ -5,6 +5,22 @@ import { limitClassOf, limitHeaders, RateLimiter, RULES } from "../src/ratelimit
 const req = (headers: Record<string, string>) => ({ headers }) as unknown as IncomingMessage;
 
 describe("fair-use limit", () => {
+  it("allows each of several processes its share, and still says what the whole limit is", () => {
+    let t = 0;
+    const share = 3;
+    const workers = Array.from({ length: share }, () => new RateLimiter(null, () => t, share));
+    // Dealt round the processes, a caller gets the burst it would have had from one.
+    let through = 0;
+    for (let i = 0; i < RULES.api.burst * 2; i++) if (workers[i % share].check("1.2.3.4", "api").ok) through++;
+    expect(through).toBe(RULES.api.burst);
+    expect(workers[0].check("1.2.3.4", "api")).toMatchObject({ ok: false, limit: RULES.api.perMinute });
+    // And refills at the same rate between them: a minute is the whole allowance, no more.
+    t += 60_000;
+    through = 0;
+    for (let i = 0; i < RULES.api.burst * 2; i++) if (workers[i % share].check("1.2.3.4", "api").ok) through++;
+    expect(through).toBe(RULES.api.burst);
+  });
+
   it("lets a burst through, then says when to come back, then refills", () => {
     let t = 0;
     const rl = new RateLimiter(null, () => t);

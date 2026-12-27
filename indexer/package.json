@@ -8,6 +8,7 @@
     "test": "vitest run",
     "demo": "tsx src/run-demo.ts",
     "bench": "tsx scripts/bench.ts",
+    "loadtest": "tsx scripts/loadtest.ts",
     "serve": "tsx src/server.ts",
     "serve:sepolia": "tsx src/serve.ts sepolia"
   },

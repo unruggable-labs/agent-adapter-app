@@ -168,6 +168,30 @@ goes 90 seconds without being written, `/api/ready` and `/api/health` say the in
 has stopped reporting, and the site keeps serving what is stored. Both sit beside the chain's file, not in
 it: the API keeps what it has read until the chain's file changes, and these change all the time.
 
+## Many requests at once
+
+The API is Node: one thread a process, and a SQLite read holds that thread until it is done. So
+what it can answer at once is set by how long an answer takes, and three things keep that short.
+
+- **Answers are kept.** The process that answers from the files keeps each API answer until one of
+  its chains' files changes, five seconds at most (`KeptAnswers`, `indexer/src/server.ts`): the same
+  question from many callers is worked out once. Each 200 has an `ETag`, and a caller who sends it
+  back gets a 304 and no body. `Cache-Control` says a shared cache may hand an answer on for a few
+  seconds (`s-maxage=5`); there is no such cache in front today, and Caddy keeps none.
+- **Stats answers are kept longer**, until the chain's event log changes (`keptStats`,
+  `indexer/src/service.ts`): each is a count over the whole log.
+- **Several processes.** `API_WORKERS=2` in `/etc/adapter.env` makes each `adapter-api@` unit two
+  processes on its one port (the kernel deals connections between them), so a slow answer holds up
+  one of them and there are two threads. Each allows its share of a caller's rate limit. A file
+  has one writer and any number of readers, so this is safe at any number; the box has 4 vCPUs
+  shared with the indexers, so 2 is what fits. The unit's `MemoryMax` covers all of them.
+
+`cd indexer && npm run loadtest -- http://127.0.0.1:8792` on the box says what the API answers a
+second, route by route (`scripts/loadtest.ts`). It is real load on the live site: keep it short.
+Run it before and after a change to how requests are answered. 27 Dec 2026, 20 callers at once,
+one process, nothing kept: a profile 2,300 a second; a page of identities 76; the overview 53; the
+collections page 10; search 7; a page of identities 5,000 rows in, 4.
+
 ## Health checks
 
 Two endpoints, for two askers.

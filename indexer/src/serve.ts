@@ -1,3 +1,4 @@
+import cluster from "node:cluster";
 import { RpcBudget } from "./rpc-budget.js";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -124,7 +125,12 @@ async function main() {
 
   const dataDir = process.env.ADAPTER_DATA_DIR ?? fileURLToPath(new URL("../data", import.meta.url));
   mkdirSync(dataDir, { recursive: true });
-  if (api) return serveFiles(names, several, dataDir);
+  if (api) {
+    // Several processes on the one port (API_WORKERS): each reads the files for itself, so a
+    // slow answer holds up its own process and not the site, and there are that many threads.
+    if (apiWorkers() > 1 && cluster.isPrimary) return superviseWorkers(apiWorkers());
+    return serveFiles(names, several, dataDir);
+  }
   configureGatewayCache(join(dataDir, "cache"), gatewayCacheBytes()); // ipfs/ar content, under its address
   configurePictures(join(dataDir, "pictures")); // our small copy of every picture shown (pictures.ts)
 
@@ -169,6 +175,45 @@ async function main() {
 }
 
 /** The serving-only process: each chain opened from its file. A chain whose file isn't there yet is served without and named. */
+/** API_WORKERS: how many processes answer requests for an instance. 1 unless set. */
+function apiWorkers(): number {
+  const raw = process.env.API_WORKERS ?? "1";
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 1 || n > 16) throw new Error(`API_WORKERS must be a whole number from 1 to 16 (got "${raw}")`);
+  return n;
+}
+
+/**
+ * The process systemd started, when there are to be several: it answers nothing itself. It starts
+ * the workers, which share the port (the kernel hands each connection to one of them), starts
+ * another when one dies, and takes them down with it. A worker that dies at once, again and
+ * again, is a fault no restart mends: after five in a minute this stops, and systemd says so.
+ */
+function superviseWorkers(count: number): void {
+  const deaths: number[] = [];
+  let stopping = false;
+  for (let i = 0; i < count; i++) cluster.fork();
+  cluster.on("exit", (worker, code, signal) => {
+    if (stopping) return;
+    const now = Date.now();
+    deaths.push(now);
+    while (deaths.length && now - deaths[0] > 60_000) deaths.shift();
+    console.error(`API worker ${worker.process.pid} ended (${signal ?? code}); ${deaths.length > 5 ? "too many in a minute, stopping" : "starting another"}`);
+    if (deaths.length > 5) process.exit(1);
+    cluster.fork();
+  });
+  for (const signal of ["SIGTERM", "SIGINT"] as const) {
+    process.on(signal, () => {
+      stopping = true;
+      for (const w of Object.values(cluster.workers ?? {})) w?.kill(signal);
+      // 143 is what systemd takes for a clean stop (SuccessExitStatus in the unit).
+      setTimeout(() => process.exit(signal === "SIGTERM" ? 143 : 130), 3000).unref();
+      cluster.disconnect(() => process.exit(signal === "SIGTERM" ? 143 : 130));
+    });
+  }
+  console.log(`${count} API workers`);
+}
+
 function serveFiles(names: NetworkName[], several: boolean, dataDir: string): void {
   // The cache and the pictures are the indexing process's to keep: this one reads them, and looks for what was saved since it started.
   configureGatewayCache(join(dataDir, "cache"), gatewayCacheBytes(), false);
@@ -193,7 +238,7 @@ function serveFiles(names: NetworkName[], several: boolean, dataDir: string): vo
   }
   if (chains.length === 0) throw new Error(`none of ${names.join(", ")} can be served${failed.length ? `: ${failed.map((f) => `${f.slug} (${f.error})`).join("; ")}` : ""}`);
   const port = several ? HUB_PORT : NETWORKS[names[0]].port;
-  startServer(chains, port, { failed, dataDir });
+  startServer(chains, port, { failed, dataDir, keepAnswers: true, workers: apiWorkers() });
   console.log(`API + UI for ${chains.map((c) => c.slug).join(", ")} on http://127.0.0.1:${port}, from their files`);
 }
 

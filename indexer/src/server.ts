@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { getHeapStatistics } from "node:v8";
 import { existsSync, readFileSync, statfsSync, statSync } from "node:fs";
@@ -16,7 +17,8 @@ import type { ApiChain } from "./service.js";
 import { healthResponse } from "./health.js";
 import type { ProjectionStore } from "./projection.js";
 import { overview as statsOverview, series as statsSeries } from "./stats.js";
-import { ensLanding, handleApi, statsKeeping, toJson } from "./service.js";
+import { ensLanding, handleApi, statsKeeping, toJson, type ApiResponse } from "./service.js";
+import { epoch } from "./statements.js";
 
 /** A wallet's .eth names, asked of enswhois with our key (ens-names.ts). One for the process: it keeps a minute's answers. */
 const ownedNames = new OwnedNamesLookup({ apiKey: process.env.ENSWHOIS_API_KEY });
@@ -72,7 +74,67 @@ export interface ServerOptions {
   failed?: { slug: string; error: string }[];
   /** Where the databases, pictures and cache live, for the disk check. */
   dataDir?: string;
+  /**
+   * Keep API answers for a moment (`KeptAnswers`). For the process that answers from the chains'
+   * files: an answer is good until a file changes. One that answers from the fold's own memory
+   * (the demo, a test) has nothing to tell it that the fold moved, and keeps nothing.
+   */
+  keepAnswers?: boolean;
+  /** How many processes answer for this site, this one included: each allows its share of a caller's allowance (ratelimit.ts). */
+  workers?: number;
 }
+
+/**
+ * The API's answers, kept for a moment. Every answer comes from the chains' files, and a file
+ * changes when the indexer writes - a new block, a holder read - so an answer is good until one
+ * of its chains' files has changed, and for five seconds at most. The same question from a
+ * thousand callers in that time is worked out once: a list is tens of milliseconds of this one
+ * thread and a collections page a hundred, which was the whole of what the site could answer.
+ *
+ * Kept by the bytes they take, the oldest dropped first. Only a 200 to a GET is kept, and nothing
+ * whose asking is itself the point (`ens/<name>/changed`).
+ */
+const KEEP_ANSWER_MS = 5_000;
+const KEEP_ANSWER_BYTES = 48 * 1024 * 1024;
+class KeptAnswers {
+  private readonly kept = new Map<string, { at: number; epochs: string; bytes: number; answer: ApiResponse & { etag: string } }>();
+  private bytes = 0;
+
+  private epochsOf(scope: ServedChain[]): string | null {
+    let out = "";
+    for (const c of scope) {
+      if (!c.db) return null;
+      out += `${epoch(c.db)},`;
+    }
+    return out;
+  }
+
+  async answer(scope: ServedChain[], subpath: string, make: () => Promise<ApiResponse>): Promise<ApiResponse & { etag?: string }> {
+    const epochs = this.epochsOf(scope);
+    if (epochs === null || /\/changed(\?|$)/.test(subpath)) return make();
+    const key = `${scope.map((c) => c.slug).join(",")}|${subpath}`;
+    const had = this.kept.get(key);
+    const now = Date.now();
+    if (had && had.epochs === epochs && now - had.at < KEEP_ANSWER_MS) return had.answer;
+    const made = await make();
+    if (made.status !== 200) return made;
+    const answer = { ...made, etag: etagOf(made.body) };
+    const bytes = Buffer.byteLength(made.body) + key.length;
+    if (had) this.bytes -= had.bytes;
+    this.kept.delete(key);
+    this.kept.set(key, { at: now, epochs, bytes, answer });
+    this.bytes += bytes;
+    for (const [oldKey, old] of this.kept) {
+      if (this.bytes <= KEEP_ANSWER_BYTES) break;
+      this.kept.delete(oldKey);
+      this.bytes -= old.bytes;
+    }
+    return answer;
+  }
+}
+
+/** A name for an answer's exact bytes: a browser that has them is told so (304) and not sent them again. */
+const etagOf = (body: string | Buffer): string => `"${createHash("sha1").update(body).digest("base64url")}"`;
 
 /** URLs in one sitemap file (the protocol allows 50,000), and how long a site's list of them is kept. */
 const SITEMAP_URLS = 40_000;
@@ -148,7 +210,8 @@ export function startServer(chains: ServedChain[], port: number, opts: ServerOpt
     identities: r.identities,
     tokens: r.listing && (r.listing.state === "listed" || r.listing.state === "listing") && r.listing.tokens > 0 ? r.listing.tokens : null,
   });
-  const limiter = new RateLimiter();
+  const limiter = new RateLimiter(undefined, undefined, opts.workers ?? 1);
+  const keptAnswers = opts.keepAnswers ? new KeptAnswers() : null;
   // Our own calls to another of our sites go with the key, so the box isn't limited by itself.
   const ownKey: Record<string, string> = process.env.ADAPTER_API_KEY ? { "x-adapterscan-key": process.env.ADAPTER_API_KEY } : {};
 
@@ -246,12 +309,21 @@ export function startServer(chains: ServedChain[], port: number, opts: ServerOpt
 
       // ---- the API
       if (url.pathname.startsWith("/api/")) {
-        const { status, body, type, headers } = await handleApi(scope, url.pathname.slice("/api/".length) + url.search);
-        return send(status, type ?? "application/json", body, {
-          ...headers,
-          "access-control-allow-origin": "*",
-          "access-control-expose-headers": "retry-after, ratelimit-limit, ratelimit-remaining, ratelimit-reset",
-        });
+        const subpath = url.pathname.slice("/api/".length) + url.search;
+        const asked = () => handleApi(scope, subpath);
+        const { status, body, type, headers, etag: keptTag }: ApiResponse & { etag?: string } = keptAnswers && req.method === "GET" ? await keptAnswers.answer(scope, subpath, asked) : await asked();
+        const cors = { "access-control-allow-origin": "*", "access-control-expose-headers": "retry-after, ratelimit-limit, ratelimit-remaining, ratelimit-reset" };
+        if (status !== 200) return send(status, type ?? "application/json", body, { ...headers, ...cors });
+        // What a cache between us and the caller may do: a browser asks each time (and is told
+        // "you have it" when it does), a shared cache may hand an answer on for a few seconds.
+        const etag = keptTag ?? etagOf(body);
+        const caching = { "cache-control": "public, max-age=0, s-maxage=5, stale-while-revalidate=30", ...headers, etag };
+        if (req.headers["if-none-match"] === etag) {
+          res.writeHead(304, { ...limited, ...caching, ...cors });
+          res.end();
+          return;
+        }
+        return send(status, type ?? "application/json", body, { ...caching, ...cors });
       }
 
       // ---- content-addressed images, from our gateway cache (see gateway.ts). Immutable by
