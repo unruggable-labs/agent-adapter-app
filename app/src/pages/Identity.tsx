@@ -806,10 +806,15 @@ function ManageForm({
   const entries = Object.entries(id.metadata);
   const walletIsMine = id.agentWallet === signer.address;
 
+  // The registration is mined but the indexer hasn't seen it yet (it looks once a minute). Until it
+  // has, the button would still be there, and a second click would mint a second agent.
+  const [registered, setRegistered] = useState(false);
+
   async function run(label: string, fn: string, args: unknown[]) {
     setBusy(label);
     const r = await sendTx(signer, id.chain, adapter, adapterAbi, fn, args);
     toast(r.message);
+    if (r.ok && label === "register") setRegistered(true);
     if (r.ok) await settle(refresh);
     setBusy(null);
   }
@@ -947,15 +952,21 @@ function ManageForm({
 
       {!id.agentIds.length && (
         <Section label="ERC-8004 registration">
-          <div className="row wrap">
-            <button className="btn" disabled={!!busy} onClick={() => run("register", "register", [...coords, id.agentURI ?? ""])}>
-              {busy === "register" ? <Spinner /> : "Add an ERC-8004 registration"}
-            </button>
-            <span className="hint">
-              Mints an agent on the shared ERC-8004 registry, bound to this same profile. The UBID
-              doesn't change, so the reputation above carries over untouched.
-            </span>
-          </div>
+          {registered ? (
+            <p className="callout callout-ok" style={{ margin: 0 }}>
+              <Spinner /> <b>Registered.</b> The agent ID shows here within a minute or two. There's nothing more to do.
+            </p>
+          ) : (
+            <div className="row wrap">
+              <button className="btn" disabled={!!busy} onClick={() => run("register", "register", [...coords, id.agentURI ?? ""])}>
+                {busy === "register" ? <Spinner /> : "Add an ERC-8004 registration"}
+              </button>
+              <span className="hint">
+                Mints an agent on the shared ERC-8004 registry, bound to this same profile. The UBID
+                doesn't change, so the reputation above carries over untouched.
+              </span>
+            </div>
+          )}
         </Section>
       )}
     </>
