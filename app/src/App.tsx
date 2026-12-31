@@ -169,7 +169,12 @@ function Shell() {
         <div className="nav-label">Registry</div>
         <NavItem to="/identities" label="Identities" count={overview?.identities} />
         <NavItem to="/attestations" label="Attestations" count={overview?.attestations} />
-        {HAS_ENS && <NavItem to="/ens" label="ENS agents" />}
+        {HAS_ENS && (
+          <>
+            <div className="nav-label">Quick links</div>
+            <NavItem to="/ens" label="ENS agents" />
+          </>
+        )}
 
         <div className="sidebar-foot">
           <button className="btn btn-ghost btn-sm" onClick={() => setTheme(theme === "light" ? "dark" : "light")}>
