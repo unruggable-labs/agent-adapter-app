@@ -269,6 +269,15 @@ export function explorerAddressUrl(chain: NetworkId, address: string): string | 
   return base ? `${base}/address/${address}` : null;
 }
 
+/** The chains OpenSea lists, by its name for each. */
+const OPENSEA_SLUGS: Record<number, string> = { 1: "ethereum", 8453: "base" };
+
+/** A token contract's collection on OpenSea (it sends a contract's address on to its collection), or null on a chain OpenSea doesn't list. */
+export function openseaCollectionUrl(chain: NetworkId, address: string): string | null {
+  const slug = OPENSEA_SLUGS[idOf(chain)];
+  return slug ? `https://opensea.io/assets/${slug}/${address}` : null;
+}
+
 /** The 8004Scan page for an ERC-8004 agent id on a chain, or null where 8004Scan doesn't index it. */
 export function scanAgentUrl(chain: NetworkId, agentId: string): string | null {
   const slug = SCAN_SLUGS[idOf(chain)];

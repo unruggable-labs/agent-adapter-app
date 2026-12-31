@@ -29,6 +29,9 @@ interface Loaded {
   newProjects: Record<NetworkId, StatsSeries>;
   newWallets: Record<NetworkId, StatsSeries>;
   activeWallets: Record<NetworkId, StatsSeries>;
+  /** Profiles naming an operating wallet for the first time, and links first verified both ways. */
+  operatingWallets: Record<NetworkId, StatsSeries>;
+  verifiedWallets: Record<NetworkId, StatsSeries>;
   projects: (ProjectRow & { chain: NetworkId })[];
   failed: NetworkId[];
 }
@@ -152,14 +155,14 @@ export function StatsPage({ chains: offered, allChains = false }: { chains: Netw
           try {
             // One request a chain: the overview, the seven series and the projects come together.
             const { overview, series, projects } = await s.page(bucket, window);
-            return { c, overview, claims: series.claims, registrations: series.registrations, identities: series.identities, attestations: series.attestations, newProjects: series.projects, newWallets: series.users, activeWallets: series.activeUsers, projects: projects.items.map((r) => ({ ...r, chain: c })), ok: true as const };
+            return { c, overview, claims: series.claims, registrations: series.registrations, identities: series.identities, attestations: series.attestations, newProjects: series.projects, newWallets: series.users, activeWallets: series.activeUsers, operatingWallets: series.operatingWallets, verifiedWallets: series.verifiedWallets, projects: projects.items.map((r) => ({ ...r, chain: c })), ok: true as const };
           } catch {
             return { c, ok: false as const };
           }
         }),
       );
       if (cancelled) return;
-      const loaded: Loaded = { overview: {}, claims: {}, registrations: {}, identities: {}, attestations: {}, newProjects: {}, newWallets: {}, activeWallets: {}, projects: [], failed: [] };
+      const loaded: Loaded = { overview: {}, claims: {}, registrations: {}, identities: {}, attestations: {}, newProjects: {}, newWallets: {}, activeWallets: {}, operatingWallets: {}, verifiedWallets: {}, projects: [], failed: [] };
       for (const r of results) {
         if (!r.ok) {
           loaded.failed.push(r.c);
@@ -173,6 +176,8 @@ export function StatsPage({ chains: offered, allChains = false }: { chains: Netw
         loaded.newProjects[r.c] = r.newProjects;
         loaded.newWallets[r.c] = r.newWallets;
         loaded.activeWallets[r.c] = r.activeWallets;
+        loaded.operatingWallets[r.c] = r.operatingWallets;
+        loaded.verifiedWallets[r.c] = r.verifiedWallets;
         loaded.projects.push(...r.projects);
       }
       if (loaded.failed.length === chains.length && chains.length > 0) setError(true);
@@ -272,6 +277,7 @@ export function StatsPage({ chains: offered, allChains = false }: { chains: Netw
       projects: [line("projects", "New projects", "var(--accent)", total(shown.newProjects))],
       // Active wallets can't be added up over time: the same wallet is active in many weeks. Cumulative shows the new ones alone.
       wallets: [line("new", "New wallets", "var(--c-blue)", total(shown.newWallets)), ...(cumulative ? [] : [line("active", "Active wallets", "var(--c-emerald)", total(shown.activeWallets), false)])],
+      operating: [line("named", "Operating wallets", "var(--c-blue)", total(shown.operatingWallets)), line("verified", "Verified wallets", "var(--c-emerald)", total(shown.verifiedWallets))],
     };
   }, [shown, cumulative]);
 
@@ -401,6 +407,23 @@ export function StatsPage({ chains: offered, allChains = false }: { chains: Netw
         <p className="hint" style={{ margin: "8px 0 0" }}>
           A wallet is any address that registered an agent or left a star, rating or review. New is its first time. Active is any {bucket} it did something.
           {chains.length > 1 && " A wallet on two chains counts on each."}
+        </p>
+      </div>
+
+      <div className="card" style={{ marginBottom: 14 }}>
+        <div className="row spread wrap" style={{ marginBottom: 8 }}>
+          <div className="section-label" style={{ margin: 0 }}>Operating wallets per {bucket}{cumulative ? ", cumulative" : ""}</div>
+          {growth && (
+            <span className="row wrap" style={{ gap: 12 }}>
+              {growth.operating.map((s) => (
+                <span key={s.key} className="t3 small"><span className="chart-swatch" style={{ background: s.color }} />{s.label} <b className="num">{s.count.toLocaleString("en-US")}</b></span>
+              ))}
+            </span>
+          )}
+        </div>
+        {growth ? <LineChart series={growth.operating} /> : <div className="chart-empty" style={{ height: 280 }}><Skeleton w="40%" /></div>}
+        <p className="hint" style={{ margin: "8px 0 0" }}>
+          An operating wallet is the address an agent signs with. It counts when a profile first names one. It's verified once that wallet points back at the profile, and counts in the {bucket} that first happened.
         </p>
       </div>
 

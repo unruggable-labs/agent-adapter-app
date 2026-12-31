@@ -300,7 +300,7 @@ export async function handleApi(all: ApiChain[], subpath: string): Promise<ApiRe
         const one = (metric: Metric) => statsSeries(db, metric, bucket, window);
         return {
           overview: statsOverview(db, c.store, window),
-          series: { claims: one("claims"), registrations: one("registrations"), identities: one("identities"), attestations: statsSeries(db, "attestations", bucket, window, { type: true }), projects: one("projects"), users: one("users"), activeUsers: one("activeUsers") },
+          series: { claims: one("claims"), registrations: one("registrations"), identities: one("identities"), attestations: statsSeries(db, "attestations", bucket, window, { type: true }), projects: one("projects"), users: one("users"), activeUsers: one("activeUsers"), operatingWallets: one("operatingWallets"), verifiedWallets: one("verifiedWallets") },
           projects: statsProjects(db, c.store, c.views, { window, limit: 500, offset: 0 }),
         };
       });

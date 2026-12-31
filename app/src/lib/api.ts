@@ -374,7 +374,7 @@ export type EnsAgentsQuery = { limit?: number; offset?: number; state?: EnsState
 
 // ---- stats (see indexer/src/stats.ts)
 export type StatsBucket = "day" | "week" | "month";
-export type StatsMetric = "identities" | "registrations" | "claims" | "attestations" | "revocations" | "attesters" | "wallets" | "active" | "references" | "projects" | "users" | "activeUsers";
+export type StatsMetric = "identities" | "registrations" | "claims" | "attestations" | "revocations" | "attesters" | "wallets" | "operatingWallets" | "verifiedWallets" | "active" | "references" | "projects" | "users" | "activeUsers";
 export interface StatsFigure {
   value: number;
   prior: number;
@@ -437,7 +437,7 @@ export function statsApi(source: { base: string; chain: string | null }) {
   return {
     /** Everything the page shows for the chain, in one request. */
     page: (bucket: StatsBucket, w: { from: number; to: number }) =>
-      getAt<{ overview: StatsOverview; series: Record<"claims" | "registrations" | "identities" | "attestations" | "projects" | "users" | "activeUsers", StatsSeries>; projects: Page<ProjectRow> }>(`/stats/page${qs({ bucket, from: w.from, to: w.to })}`),
+      getAt<{ overview: StatsOverview; series: Record<"claims" | "registrations" | "identities" | "attestations" | "projects" | "users" | "activeUsers" | "operatingWallets" | "verifiedWallets", StatsSeries>; projects: Page<ProjectRow> }>(`/stats/page${qs({ bucket, from: w.from, to: w.to })}`),
     overview: (w: { from: number; to: number }) => getAt<StatsOverview>(`/stats/overview${qs({ from: w.from, to: w.to })}`),
     series: (metric: StatsMetric, bucket: StatsBucket, w: { from: number; to: number }, by?: { type?: boolean; projects?: string[] }) =>
       getAt<StatsSeries>(`/stats/series${qs({ metric, bucket, from: w.from, to: w.to, by: by?.type ? "type" : undefined, project: by?.projects })}`),

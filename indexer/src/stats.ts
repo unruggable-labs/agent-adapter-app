@@ -24,8 +24,8 @@ import type { ViewReader } from "./views.js";
 export type Bucket = "day" | "week" | "month";
 export const BUCKETS: Bucket[] = ["day", "week", "month"];
 
-export type Metric = "identities" | "registrations" | "claims" | "attestations" | "revocations" | "attesters" | "wallets" | "active" | "references" | "projects" | "users" | "activeUsers";
-export const METRICS: Metric[] = ["identities", "registrations", "claims", "attestations", "revocations", "attesters", "wallets", "active", "references", "projects", "users", "activeUsers"];
+export type Metric = "identities" | "registrations" | "claims" | "attestations" | "revocations" | "attesters" | "wallets" | "operatingWallets" | "verifiedWallets" | "active" | "references" | "projects" | "users" | "activeUsers";
+export const METRICS: Metric[] = ["identities", "registrations", "claims", "attestations", "revocations", "attesters", "wallets", "operatingWallets", "verifiedWallets", "active", "references", "projects", "users", "activeUsers"];
 
 /** [from, to) in unix seconds. */
 export interface Window {
@@ -48,6 +48,17 @@ const CREATING = [
   "AgentWalletUnset",
 ];
 const WALLET_LINKS = ["WalletUBIDSet", "AgentWalletSet", "CounterfactualAgentWalletSet"];
+/**
+ * Each profile with an operating wallet that pointed back, and the block the link first held both
+ * ways: the profile named the wallet (CounterfactualAgentWalletSet) and that same wallet named the
+ * profile (WalletUBIDSet), whichever came second. It is when the link was first made - a profile
+ * that later changes its wallet, or a wallet that later points elsewhere, was still verified then.
+ */
+const VERIFIED = `(SELECT s.ubid AS ubid, MIN(MAX(s.block_number, p.block_number)) AS block_number FROM
+  (SELECT ubid, lower(json_extract(args, '$.newWallet')) AS wallet, MIN(block_number) AS block_number FROM events WHERE event_name = 'CounterfactualAgentWalletSet' AND ubid IS NOT NULL GROUP BY ubid, wallet) s
+  JOIN (SELECT ubid, actor AS wallet, MIN(block_number) AS block_number FROM events WHERE event_name = 'WalletUBIDSet' AND ubid IS NOT NULL AND actor IS NOT NULL GROUP BY ubid, actor) p
+    ON p.ubid = s.ubid AND p.wallet = s.wallet GROUP BY s.ubid)`;
+const WALLET_SIDES = ["CounterfactualAgentWalletSet", "WalletUBIDSet"];
 const list = (names: string[]) => names.map((n) => `'${n}'`).join(",");
 
 /** The SQL that names a bucket from a block timestamp. Weeks start on Monday. */
@@ -92,6 +103,18 @@ function metricSql(metric: Metric): { from: string; count: string } {
       return { from: `${base} AND e.event_name = 'Attested'`, count: "COUNT(DISTINCT e.actor)" };
     case "wallets":
       return { from: `${base} AND e.event_name IN (${list(WALLET_LINKS)})`, count: "COUNT(*)" };
+    case "operatingWallets":
+      // Profiles naming an operating wallet, at the first time each did.
+      return {
+        from: `(SELECT ubid, MIN(block_number) AS block_number FROM events WHERE event_name = 'CounterfactualAgentWalletSet' AND ubid IS NOT NULL GROUP BY ubid) c JOIN events e ON e.ubid = c.ubid AND e.block_number = c.block_number AND e.event_name = 'CounterfactualAgentWalletSet' JOIN blocks b ON b.number = e.block_number`,
+        count: "COUNT(DISTINCT e.ubid)",
+      };
+    case "verifiedWallets":
+      // Profiles whose operating wallet pointed back, at the block the link first held both ways.
+      return {
+        from: `${VERIFIED} c JOIN events e ON e.ubid = c.ubid AND e.block_number = c.block_number AND e.event_name IN (${list(WALLET_SIDES)}) JOIN blocks b ON b.number = e.block_number`,
+        count: "COUNT(DISTINCT e.ubid)",
+      };
     case "active":
       return { from: base, count: "COUNT(DISTINCT e.ubid)" };
     case "projects":
@@ -507,6 +530,8 @@ interface Fact {
   bound: string | null;
   actor: string | null;
   type: number | null;
+  /** The wallet a CounterfactualAgentWalletSet names; null on every other event. */
+  wallet: string | null;
 }
 
 /** Something a metric counts: when, what makes two of them the same one (for a count of distinct things), and whose it is. */
@@ -540,9 +565,9 @@ export class Facts {
 
   constructor(db: DatabaseSync) {
     const read = db
-      .prepare("SELECT e.block_number AS number, b.number AS block, b.timestamp AS ts, e.event_name AS name, e.ubid AS ubid, e.bound_address AS bound, e.actor AS actor, e.attestation_type AS type FROM events e LEFT JOIN blocks b ON b.number = e.block_number ORDER BY e.block_number, e.log_index")
-      .all() as { number: number; block: number | null; ts: number | null; name: string; ubid: string | null; bound: string | null; actor: string | null; type: number | null }[];
-    this.rows = read.map((r) => ({ number: r.number, ts: r.block === null ? null : r.ts, block: r.block !== null, name: r.name, ubid: r.ubid, bound: r.bound, actor: r.actor, type: r.type }));
+      .prepare("SELECT e.block_number AS number, b.number AS block, b.timestamp AS ts, e.event_name AS name, e.ubid AS ubid, e.bound_address AS bound, e.actor AS actor, e.attestation_type AS type, CASE WHEN e.event_name = 'CounterfactualAgentWalletSet' THEN lower(json_extract(e.args, '$.newWallet')) END AS wallet FROM events e LEFT JOIN blocks b ON b.number = e.block_number ORDER BY e.block_number, e.log_index")
+      .all() as { number: number; block: number | null; ts: number | null; name: string; ubid: string | null; bound: string | null; actor: string | null; type: number | null; wallet: string | null }[];
+    this.rows = read.map((r) => ({ number: r.number, ts: r.block === null ? null : r.ts, block: r.block !== null, name: r.name, ubid: r.ubid, bound: r.bound, actor: r.actor, type: r.type, wallet: r.wallet }));
     for (const r of this.rows) {
       if (r.block) this.timeOf.set(r.number, r.ts);
       if (r.ubid !== null && r.bound !== null) {
@@ -604,6 +629,29 @@ export class Facts {
       case "wallets":
         for (const r of this.rows) if (LINKS.has(r.name) && joined(r)) out.push({ ts: r.ts, project: r.bound });
         break;
+      case "operatingWallets":
+        firsts((r) => r.name === "CounterfactualAgentWalletSet", (r) => r.bound);
+        break;
+      case "verifiedWallets": {
+        // Each side's first block per profile and wallet; a pair with both is verified from the later one.
+        const named = new Map<string, number>();
+        const pointed = new Map<string, number>();
+        for (const r of this.rows) {
+          if (r.ubid === null) continue;
+          if (r.name === "CounterfactualAgentWalletSet" && !named.has(`${r.ubid}|${r.wallet}`)) named.set(`${r.ubid}|${r.wallet}`, r.number);
+          if (r.name === "WalletUBIDSet" && r.actor !== null && !pointed.has(`${r.ubid}|${r.actor}`)) pointed.set(`${r.ubid}|${r.actor}`, r.number);
+        }
+        const at = new Map<string, number>();
+        for (const [pair, n] of named) {
+          const back = pointed.get(pair);
+          if (back === undefined) continue;
+          const ubid = pair.slice(0, pair.indexOf("|"));
+          const both = Math.max(n, back);
+          if (!at.has(ubid) || both < at.get(ubid)!) at.set(ubid, both);
+        }
+        for (const r of this.rows) if (r.ubid !== null && at.get(r.ubid) === r.number && (r.name === "CounterfactualAgentWalletSet" || r.name === "WalletUBIDSet") && joined(r)) out.push({ ts: r.ts, one: r.ubid, project: r.bound });
+        break;
+      }
       case "active":
         for (const r of this.rows) if (joined(r)) out.push({ ts: r.ts, one: r.ubid, project: under(r.ubid) });
         break;

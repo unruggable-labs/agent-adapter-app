@@ -4,7 +4,7 @@ import { bindPath, TileImage, TokenTile, UnboundTile } from "../components/colle
 import { Badge, Empty, Pager, ProfileSkeleton, Stat } from "../components/ui";
 import { api, NotFound } from "../lib/api";
 import { useApp, useLive } from "../lib/app-state";
-import { explorerAddressUrl, explorerName, STANDARD_NAMES } from "../lib/chain";
+import { explorerAddressUrl, explorerName, openseaCollectionUrl, STANDARD_NAMES } from "../lib/chain";
 import { setSearchParams, usePageParam, useSearchParams } from "../lib/url";
 
 /** Fills the last row at every width the tile grid has: 2 to 6 across (.tile-grid in design.css). */
@@ -82,6 +82,8 @@ export function CollectionPage({ chain, address }: { chain: string; address: str
     );
 
   const explorer = explorerAddressUrl(chain, c.address);
+  // OpenSea lists NFT collections: an ERC-721 or ERC-1155 contract, on a chain it covers.
+  const opensea = /^ERC-?(721|1155)/.test(c.standardName) ? openseaCollectionUrl(chain, c.address) : null;
   // The create page, with this collection filled in: a holder adds a token id and signs.
   const bindHref = bindPath(c);
   // Every token can be shown where the indexer keeps the list (or is making it).
@@ -107,6 +109,7 @@ export function CollectionPage({ chain, address }: { chain: string; address: str
             <a href={`/address/${c.address}`} onClick={(e) => { e.preventDefault(); navigate(`/address/${c.address}`); }} className="mono">{c.address}</a>
             {c.externalLink && <> · <a href={c.externalLink} target="_blank" rel="noreferrer">Website ↗</a></>}
             {explorer && <> · <a href={explorer} target="_blank" rel="noreferrer">{explorerName(chain)} ↗</a></>}
+            {opensea && <> · <a href={opensea} target="_blank" rel="noreferrer">OpenSea ↗</a></>}
           </p>
         </div>
       </div>

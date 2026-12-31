@@ -905,13 +905,7 @@ input, textarea, select { font: inherit; color: inherit; }
   .card-table .table th:first-child, .card-table .table td:first-child { padding-left: 14px; }
   .card-table .table th:last-child, .card-table .table td:last-child { padding-right: 14px; }
 
-  /* Wide tables scroll sideways; the first column stays put so a row keeps its name. */
-  .card .table th:first-child, .card .table td:first-child {
-    position: sticky; left: 0; z-index: 1;
-    background: var(--surface-1);
-    box-shadow: 1px 0 0 var(--border);
-  }
-  .card .table.clickable tbody tr:hover td:first-child { background: var(--surface-2); }
+  /* Wide tables scroll sideways, first column and all: pinned, it covered most of a phone's width. */
   /* Docs tables that opted into scrolling keep readable columns and scroll instead of squeezing. */
   .docs-page .table-scroll .table { min-width: 760px; }
   .table td { max-width: 260px; }

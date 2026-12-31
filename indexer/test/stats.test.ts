@@ -129,6 +129,13 @@ describe("stats", () => {
     push(10, "CounterfactualAgentURISet", { ubid: u(OTHER, 5n), boundAddress: OTHER, tokenId: 5n, standard: Standard.ERC721, emitter: ALICE, agentURI: "ipfs://x" }, 1);
     push(12, "WalletUBIDSet", { account: BOB, setBy: BOB, ubid: u(PUNKS, 1n), standard: Standard.ERC721, boundAddress: PUNKS, tokenId: 1n });
     push(13, "CounterfactualAgentWalletSet", { ubid: u(PUNKS, 2n), boundAddress: PUNKS, tokenId: 2n, standard: Standard.ERC721, emitter: ALICE, newWallet: BOB });
+    // Operating wallets: PUNKS#1 names Bob, who already pointed at it (verified when it names him);
+    // OTHER#5 names Alice and she points back a day later (verified then); PUNKS#2 named Bob above
+    // and somebody else points at it, which verifies nothing.
+    push(14, "CounterfactualAgentWalletSet", { ubid: u(PUNKS, 1n), boundAddress: PUNKS, tokenId: 1n, standard: Standard.ERC721, emitter: ALICE, newWallet: BOB });
+    push(15, "CounterfactualAgentWalletSet", { ubid: u(OTHER, 5n), boundAddress: OTHER, tokenId: 5n, standard: Standard.ERC721, emitter: ALICE, newWallet: ALICE });
+    push(16, "WalletUBIDSet", { account: ALICE, setBy: ALICE, ubid: u(OTHER, 5n), standard: Standard.ERC721, boundAddress: OTHER, tokenId: 5n });
+    push(17, "WalletUBIDSet", { account: PUNKS, setBy: PUNKS, ubid: u(PUNKS, 2n), standard: Standard.ERC721, boundAddress: PUNKS, tokenId: 2n });
     push(40, "Attested", { attester: BOB, attestationType: AttestationType.STAR, ubid: u(OTHER, 5n), attestationId: h(903), variant: ZERO32, data: "0x01" });
     log.append(extra, { number: BigInt(block), hash: h(block), timestamp: T0 + 40 * DAY + 7200 });
     for (const ev of extra) store.apply(ev);
@@ -136,6 +143,11 @@ describe("stats", () => {
     db.prepare("UPDATE blocks SET timestamp = NULL WHERE number = ?").run(block - 1);
 
     const facts = factsOf(db)!;
+    const daily = (metric: "operatingWallets" | "verifiedWallets", split?: Address) =>
+      series(db, metric, "day", win(13, 17), split ? { projects: [split] } : undefined).series[split ? 1 : 0].points.map((p) => p.v);
+    expect(daily("operatingWallets")).toEqual([1, 1, 1, 0]);
+    expect(daily("verifiedWallets")).toEqual([0, 1, 0, 1]);
+    expect(daily("verifiedWallets", PUNKS)).toEqual([0, 1, 0, 0]);
     expect(facts.events).toBe((db.prepare("SELECT COUNT(*) AS n FROM events").get() as { n: number }).n);
     const windows = [win(0, 6), win(3, 4), win(-5, 60), win(9, 14), { from: T0 + 3601, to: T0 + 4 * DAY + 3600 }, win(100, 130)];
     const noSplit = new Set(["projects", "users"]); // the SQL has no project column for these two
@@ -156,7 +168,7 @@ describe("stats", () => {
     }
     expect(asked).toBeGreaterThan(500);
     // The numbers aren't all nothing: the comparison compared something.
-    expect(overview(db, store, win(-5, 60)).figures).toMatchObject({ identities: { value: 5 }, references: { value: 1 }, wallets: { value: 1 }, attestations: { value: 5 } });
+    expect(overview(db, store, win(-5, 60)).figures).toMatchObject({ identities: { value: 5 }, references: { value: 1 }, wallets: { value: 5 }, attestations: { value: 5 } });
     // A new event is a new log: the facts are read again.
     log.append([{ blockNumber: 500n, logIndex: 0, blockHash: h(500), blockTimestamp: T0 + 2 * DAY, eventName: "CounterfactualAgentRegistered", args: { ubid: u(OTHER, 6n), boundAddress: OTHER, tokenId: 6n, standard: Standard.ERC721, emitter: BOB, agentURI: null, metadata: [] } }], { number: 500n, hash: h(500), timestamp: T0 + 2 * DAY });
     expect(factsOf(db)).not.toBe(facts);
