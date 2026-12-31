@@ -276,9 +276,9 @@ full-chain rereads. Ownership refreshes are scheduled independently from card re
 
 ### Ingestion-only recovery policy
 
-`rpc-ingestion.env` is a non-secret, versioned policy for the hub: 40,000 requests/day,
+`rpc-ingestion.env` is a non-secret, versioned policy for the hub: 62,000 requests/day,
 60 requests/minute shared across all three chains, and a minimum 60-second ingestion interval.
-Enrichment runs in `events` mode on 8,000 requests/day and 30 a minute (the watcher's scans and
+Enrichment runs in `events` mode on 30,000 requests/day (8,000 until 31 Dec 2026, when a 9,000-record day spent it by five in the morning three days running) and 30 a minute (the watcher's scans and
 the reads for new or changed records - a batch of ten new records is about 22 calls); ingestion
 keeps the rest. It does not enable full-history recounts; the timestamp backfill is on for
 the Base blocks stored before timestamps were kept (see the file) and goes back to zero after. The hub drop-in loads this file after `/etc/adapter.env`,
