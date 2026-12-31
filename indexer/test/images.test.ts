@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { ContractFunctionRevertedError, HttpRequestError, type PublicClient } from "viem";
 import { parseCollection } from "../src/collection.js";
-import { cardKey, resolveCard, resolveCardDetails } from "../src/images.js";
+import { cardKey, compactSource, resolveCard, resolveCardDetails } from "../src/images.js";
 import type { IdentityState } from "../src/projection.js";
 import { Standard } from "../src/ubid.js";
 
@@ -58,6 +58,29 @@ describe("identity images", () => {
       expect(second.card?.agentMetadataPending).toBeUndefined();
       expect(reads).toBe(2);
     } finally { vi.unstubAllGlobals(); }
+  });
+
+  it("stores a long on-chain document cut down to what a card reads, and reads the same card from it with no RPC", async () => {
+    // A contract that makes its metadata on-chain: the address is the document, animation and all.
+    const doc = { name: "Brd #7", description: "A bird.", image: `data:image/svg+xml;base64,${"A".repeat(3000)}`, animation_url: `data:text/html;base64,${"B".repeat(280_000)}`, attributes: [{ trait_type: "Soul", value: "Demon" }] };
+    const uri = json(doc);
+    const id = identity({});
+    const calls: string[] = [];
+    const chain = client({ tokenURI: () => (calls.push("tokenURI"), uri) });
+    const first = await resolveCardDetails(chain, id, null);
+    expect(first.card).toMatchObject({ name: "Brd #7", description: "A bird.", image: doc.image, source: "token" });
+    const stored = first.sources.tokenUri!;
+    expect(uri.length).toBeGreaterThan(370_000);
+    expect(stored.length).toBeLessThan(5_000);
+    expect(stored).toBe(compactSource(uri));
+    expect(compactSource(stored)).toBe(stored); // and cut down once is cut down
+    // The next read is from the stored address alone, and is the same card.
+    const again = await resolveCardDetails(chain, id, null, false, first.sources);
+    expect(again.card).toEqual(first.card);
+    expect(again.sources).toEqual(first.sources);
+    expect(calls).toEqual(["tokenURI"]);
+    // What isn't a long data: document is kept as it is: a web address, a short document, one that can't be read.
+    for (const kept of ["https://example.com/7.json", json({ name: "Short" }), `data:application/json,${"{".repeat(5000)}`, `ipfs://${"b".repeat(5000)}`]) expect(compactSource(kept)).toBe(kept);
   });
 
   it("takes an ERC-721 token's metadata image and serves ipfs through our own route", async () => {

@@ -2,7 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { Kept, statement } from "./statements.js";
 import type { Address, Hex } from "viem";
 import type { Collection } from "./collection.js";
-import type { Card, CardSources } from "./images.js";
+import { compactSource, type Card, type CardSources } from "./images.js";
 import type { TrustBase } from "./trustbase.js";
 
 /**
@@ -302,6 +302,40 @@ export class AdvisoryStore implements AdvisoryRead {
     this.remember(ubid, fact);
     return fact;
   }
+
+  /**
+   * Cards stored before a long `data:` address was cut down (images.ts compactSource): a few
+   * rewritten per call, in key order, until every row has been looked at once. Returns how many
+   * rows it rewrote; nothing more is looked for after the pass (a restart looks again, and finds
+   * the rows short). The pages freed are used again by the file; it doesn't get smaller on disk.
+   */
+  compactSources(take = 20): number {
+    if (!this.db || this.compactedTo === null) return 0;
+    const rows = this.db.prepare("SELECT ubid, sources FROM advisory_cards WHERE ubid > ? AND length(CAST(sources AS BLOB)) > 4096 ORDER BY ubid LIMIT ?").all(this.compactedTo, take) as { ubid: Hex; sources: string }[];
+    if (rows.length === 0) {
+      this.compactedTo = null;
+      return 0;
+    }
+    let rewritten = 0;
+    const put = this.db.prepare("UPDATE advisory_cards SET sources = ? WHERE ubid = ?");
+    for (const r of rows) {
+      this.compactedTo = r.ubid;
+      try {
+        const sources = JSON.parse(r.sources) as CardSources;
+        if (typeof sources.tokenUri !== "string") continue;
+        const small = compactSource(sources.tokenUri);
+        if (small === sources.tokenUri) continue;
+        put.run(JSON.stringify({ ...sources, tokenUri: small }), r.ubid);
+        this.recent.delete(r.ubid);
+        rewritten++;
+      } catch {
+        // A row that can't be read is left as it is.
+      }
+    }
+    return rewritten;
+  }
+  /** Where the pass above has got to; null once it is done. */
+  private compactedTo: string | null = "";
 
   /** What scheduling needs of a card, from memory: its key, its age, whether its lookups were answered. */
   cardMeta(ubid: Hex): CardMeta | null {

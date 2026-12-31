@@ -943,6 +943,8 @@ export class ViewCache extends ViewReader {
   private pump() {
     if (!this.timer) return;
     this.opts.ticked();
+    // The one-off pass over cards stored with a whole document for an address: a few a tick, then nothing.
+    if (this.opts.canFetch()) this.advisories.compactSources();
     if (!this.opts.canReadRpc()) {
       // The chain allowance is spent (the day's, most often, by a morning of new records). What
       // needs none of it still goes: the files that weren't there are fetched again all the same.

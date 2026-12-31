@@ -2,6 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import type { Hex } from "viem";
 import { AdvisoryStore, type CardFact } from "../src/advisories.js";
+import { compactSource } from "../src/images.js";
 
 const ubid = (n: number) => `0x${n.toString(16).padStart(64, "0")}` as Hex;
 
@@ -16,6 +17,30 @@ const CARDS: [Hex, CardFact][] = [
 ];
 
 describe("the advisory store's cards", () => {
+  it("cuts down the long documents stored before they were, a few rows a call, and leaves every other row alone", () => {
+    const db = new DatabaseSync(":memory:");
+    const store = new AdvisoryStore(db);
+    const long = (n: number) => `data:application/json;base64,${Buffer.from(JSON.stringify({ name: `Brd #${n}`, image: "https://example.com/b.png", animation_url: "B".repeat(20_000) })).toString("base64")}`;
+    const big: [Hex, CardFact][] = [20, 21, 22, 23, 24].map((n) => [ubid(n), { key: `4:${n}`, card: { image: "https://example.com/b.png", name: `Brd #${n}`, description: null, source: "token" }, at: n, sources: { tokenUri: long(n), agentUri: "https://agent.example/a.json" }, ...(n === 22 ? { wait: 500 } : {}) }]);
+    const unreadable: [Hex, CardFact] = [ubid(30), { key: "4:x", card: null, at: 30, sources: { tokenUri: `data:application/json,${"{".repeat(9000)}`, agentUri: null } }];
+    store.write({ cards: new Map([...CARDS, ...big, unreadable]) });
+    const before = new Map([...CARDS, unreadable].map(([u]) => [u, store.card(u)]));
+    for (const [u] of big) store.card(u); // read, so a kept copy is there to be dropped
+    expect(store.compactSources(2)).toBe(2);
+    expect(store.compactSources(2)).toBe(2);
+    expect(store.compactSources(2)).toBe(1);
+    expect(store.compactSources(2)).toBe(0); // the one that can't be read as a document is passed over
+    expect(store.compactSources(2)).toBe(0);
+    expect(store.compactSources(2)).toBe(0); // and the pass is over: nothing is looked for again
+    for (const s of [store, new AdvisoryStore(db)]) {
+      for (const [u, fact] of big) expect(s.card(u), u).toEqual({ ...fact, sources: { ...fact.sources, tokenUri: compactSource(fact.sources!.tokenUri!) } });
+      for (const [u, fact] of before) expect(s.card(u), u).toEqual(fact);
+      expect(s.cardMeta(ubid(22))).toMatchObject({ key: "4:22", hasSources: true, tokenUri: true, agentUri: true, wait: 500 });
+    }
+    expect((db.prepare("SELECT MAX(length(sources)) AS n FROM advisory_cards WHERE ubid != ?").get(ubid(30)) as { n: number }).n).toBeLessThan(400);
+    expect(new AdvisoryStore().compactSources()).toBe(0); // nothing to do without a file
+  });
+
   it("are in the file, with what scheduling needs of each in memory - and both say what a store that holds them all says", () => {
     const db = new DatabaseSync(":memory:");
     const filed = new AdvisoryStore(db);

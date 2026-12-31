@@ -106,7 +106,8 @@ export async function resolveCardDetails(client: PublicClient, id: IdentityState
     : !id.agentIds.length ? null : registry === undefined ? undefined : registry === null ? null
     : await withRpcPurpose("agent-uri", () => registryUri(client, id, registry)).catch((e) => (contractAnswered(e) ? null : undefined));
   const agent = agentUri ? await cardIn(agentUri, "agent", priority).catch(() => null) : null;
-  const sources: CardSources = { ...(tokenUri !== undefined ? { tokenUri } : {}), ...(agentUri !== undefined ? { agentUri } : {}) };
+  // The token's address is stored cut down where it is a whole document (compactSource); the registry's is shown, so it is kept as it is.
+  const sources: CardSources = { ...(tokenUri !== undefined ? { tokenUri: tokenUri === null ? null : compactSource(tokenUri) } : {}), ...(agentUri !== undefined ? { agentUri } : {}) };
   const pending = !!(id.agentURI || id.agentIds.length) && !agent;
   const complete = tokenUri !== undefined && agentUri !== undefined;
   if (!token && !agent && !pending) return { card: null, sources, complete };
@@ -185,6 +186,34 @@ async function cardIn(uri: string, source: Card["source"], priority: boolean): P
     if (typeof doc.x402Support === "boolean") card.x402Support = doc.x402Support;
   }
   return card.image || card.name || card.description || card.services ? card : null;
+}
+
+/** A `data:` address longer than this is a whole document, and is stored cut down to what a card reads. */
+const COMPACT_OVER = 4096;
+/** What a token's card is read from (`cardIn`): the rest of a document is never looked at again. */
+const KEPT = ["name", "description", "image", "image_url", "imageUrl"] as const;
+
+/**
+ * A token's metadata address, as it is stored for the next fetch. An address on the web is
+ * itself. A `data:` one is the document, and where the contract makes its metadata on-chain the
+ * document can be hundreds of kilobytes of things a card doesn't read (an animation, in one
+ * collection, 280 KB a token: five thousand of them were two thirds of a 3 GB file). So a long one
+ * is stored as the same document with only the fields a card reads - read again, it gives the
+ * same card. One that can't be read as a document is kept as it is.
+ */
+export function compactSource(uri: string): string {
+  if (uri.length <= COMPACT_OVER) return uri;
+  const data = /^data:([^,]*),(.*)$/s.exec(uri);
+  if (!data) return uri;
+  try {
+    const doc = JSON.parse(/;base64$/i.test(data[1]) ? Buffer.from(data[2], "base64").toString("utf8") : decodeURIComponent(data[2])) as unknown;
+    if (!doc || typeof doc !== "object" || Array.isArray(doc)) return uri;
+    const kept = Object.fromEntries(KEPT.flatMap((k) => (typeof (doc as Record<string, unknown>)[k] === "string" ? [[k, (doc as Record<string, unknown>)[k]]] : [])));
+    const small = `data:application/json;base64,${Buffer.from(JSON.stringify(kept), "utf8").toString("base64")}`;
+    return small.length < uri.length ? small : uri;
+  } catch {
+    return uri;
+  }
 }
 
 export async function readJson(uri: string, priority = false): Promise<unknown> {
