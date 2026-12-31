@@ -412,6 +412,13 @@ describe("collections, from the table", () => {
     const punks = collectionView([a.scope], PUNKS)[0];
     expect(punks.name).toBe("DemoPunks");
     expect(punks.previews.length).toBeGreaterThan(0);
+    // Its pictures come from the newest few cards that have been read, asked for in one query: an
+    // identity with no card yet isn't looked up, however many of them are newest.
+    const looked = a.scope.readModel!.newestWithCard(PUNKS, [5, 6, 7], 12);
+    expect(looked.length).toBeGreaterThan(0);
+    expect(looked.length).toBeLessThanOrEqual(12);
+    expect(looked.every((u) => a.views.advisories.card(u)?.card)).toBe(true);
+    expect([...a.store.identities.values()].some((i) => i.boundAddress === PUNKS && !a.views.advisories.card(i.ubid))).toBe(true); // and some have none
     expect(punks.registered).toBe(1);
     // Its agents' stars, added up: the same from the table as from walking the statements.
     expect(punks.stars).toBeGreaterThan(3);

@@ -610,6 +610,12 @@ export interface CollectionRow {
 }
 
 const PREVIEWS = 4;
+/**
+ * How many of a collection's newest read cards its pictures are looked for in. It was all of
+ * them until four different pictures turned up: a collection of nine thousand whose tokens share
+ * a few pictures had every card read on every request, six seconds of it (31 Dec 2026).
+ */
+const PREVIEW_LOOK = 12;
 
 /** Every collection on these chains, unsorted. One pass over the identities: cheap reads only (summary). */
 function collections(chains: ChainScope[]): { c: ChainScope; row: CollectionRow }[] {
@@ -632,10 +638,12 @@ function collectionRow(c: ChainScope, address: Address, ids: IdentityState[], st
   const facts = c.views.advisories.contract(address);
   const newest = [...ids].sort((a, b) => newestFirst(a.created, b.created));
   const previews: string[] = [];
+  let looked = 0;
   for (const id of newest) {
-    const image = c.views.summary(id).card?.image;
-    if (image && !previews.includes(image)) previews.push(image);
-    if (previews.length === PREVIEWS) break;
+    const card = c.views.summary(id).card;
+    if (!card) continue;
+    if (card.image && !previews.includes(card.image)) previews.push(card.image);
+    if (previews.length === PREVIEWS || ++looked === PREVIEW_LOOK) break;
   }
   const byStandard = new Map<number, number>();
   for (const id of ids) byStandard.set(id.standard, (byStandard.get(id.standard) ?? 0) + 1);
@@ -666,15 +674,12 @@ const collectionName = (c: ChainScope, address: Address) => {
 /** A collection's row from its line of the table: the same row `collectionRow` makes from the identities. */
 function collectionFromTable(c: ChainScope, g: CollectionRef): CollectionRow {
   const facts = c.views.advisories.contract(g.address);
-  // The newest tokens' pictures, their cards read a few at a time until four are found: most
-  // collections have them in the first handful, and the chunks grow for the ones that don't.
+  // The newest tokens' pictures, from the newest few cards that have been read (PREVIEW_LOOK).
   const previews: string[] = [];
-  for (let skip = 0, take = 8; previews.length < PREVIEWS && skip < g.identities; skip += take, take = Math.min(take * 4, 500)) {
-    for (const ubid of c.readModel!.newestOf(g.address, NOT_COLLECTIONS, take, skip)) {
-      const image = c.views.advisories.card(ubid)?.card?.image;
-      if (image && !previews.includes(image)) previews.push(image);
-      if (previews.length === PREVIEWS) break;
-    }
+  for (const ubid of c.readModel!.newestWithCard(g.address, NOT_COLLECTIONS, PREVIEW_LOOK)) {
+    const image = c.views.advisories.card(ubid)?.card?.image;
+    if (image && !previews.includes(image)) previews.push(image);
+    if (previews.length === PREVIEWS) break;
   }
   return {
     chain: c.slug,

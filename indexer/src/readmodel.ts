@@ -334,6 +334,25 @@ export class Tables {
   }
 
   /**
+   * A collection's newest identities that have a card read, newest first: where its pictures are
+   * looked for. One walk down the index, a card's presence asked by its key - so a collection
+   * whose newest thousands haven't been read yet (a big mint, the day after) costs milliseconds,
+   * not a lookup of every one of them. The cards are the worker's rows in the same file; where
+   * there are none to ask (a file without them), the newest identities as they are.
+   */
+  newestWithCard(bound: string, exclude: number[], take: number): Hex[] {
+    const not = exclude.length ? ` AND i.standard NOT IN (${exclude.map(() => "?").join(",")})` : "";
+    try {
+      return (this.db.prepare(
+        `SELECT i.ubid FROM rm_identities i WHERE i.bound = ?${not} AND EXISTS (SELECT 1 FROM advisory_cards c WHERE c.ubid = i.ubid AND c.card IS NOT NULL)
+         ORDER BY i.created_block DESC, i.created_index DESC LIMIT ?`,
+      ).all(bound, ...exclude, take) as { ubid: Hex }[]).map((r) => r.ubid);
+    } catch {
+      return this.newestOf(bound, exclude, take, 0);
+    }
+  }
+
+  /**
    * The first `take` addresses starting with a 0x prefix that an identity is bound to, held by,
    * or names as its wallet - in the order identities came to be, and within one, in that order.
    */
