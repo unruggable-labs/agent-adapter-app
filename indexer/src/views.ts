@@ -93,6 +93,8 @@ const FALLBACK_CONCURRENCY = 5;
 /** What a batch of full reads can cost: its holders (one call), a new contract's facts, and for each record a token URI and a registry URI. */
 const CALLS_PER_BATCH = 4;
 const CALLS_PER_RECORD = 2;
+/** How many fetch-only retries ride in a batch: enough to clear thousands in minutes, few enough not to lean on one project's server. */
+const FETCH_ONLY_BATCH = 10;
 /** Holders in one Multicall3 call on the holder-only lane: one request, whatever the batch of full reads is. */
 const HOLDERS_PER_CALL = 100;
 /** And for the records a full call didn't answer for. */
@@ -319,9 +321,28 @@ export class ViewCache extends ViewReader {
   }
 
   /** An event touched this UBID (the store says so as it applies it). */
+  /**
+   * Where the registry says a minted agent's registration file is, as its own event told us
+   * (AgentURISet); null where the record's own claim names a file, or no event has said.
+   * It is newer than any address stored with the card: a project that moves its files says so
+   * with this event, and the stored one then points at a host that may be gone.
+   */
+  private toldAgentUri(id: IdentityState): string | null {
+    if (id.agentURI !== null) return null;
+    const live = id.agentIds.at(-1);
+    return (live === undefined ? null : this.store.agent(live)?.agentURI) || null;
+  }
+  /** Records whose registry said its file moved since the card was read: read again now, not when the card goes stale. */
+  private movedUri = new Set<Hex>();
+
   private heard(ubid: Hex): void {
     const id = this.store.identities.get(ubid);
     if (!id) return;
+    const told = this.toldAgentUri(id);
+    if (told !== null) {
+      const had = this.advisories.card(ubid);
+      if (had && had.sources?.agentUri !== told) this.movedUri.add(ubid);
+    }
     if (this.initialKeys.get(ubid) !== cardKey(id)) this.keyChanged.add(ubid);
     if (!this.advisories.holder(ubid)) this.unheld.add(ubid);
     if (this.dirty.contracts.has(id.boundAddress)) this.waitingOn(id.boundAddress).add(ubid);
@@ -329,7 +350,7 @@ export class ViewCache extends ViewReader {
 
   /** The candidates, newest first: the order unread identities are taken in. */
   private candidates(): IdentityState[] {
-    const pool = new Set<Hex>([...this.keyChanged, ...this.incomplete]);
+    const pool = new Set<Hex>([...this.keyChanged, ...this.incomplete, ...this.movedUri]);
     // A pending card is a candidate when its wait is up, not before: there can be thousands of
     // them (registration files that aren't there), each due once in hours.
     const now = Date.now();
@@ -492,7 +513,10 @@ export class ViewCache extends ViewReader {
       const stored = !everything && !this.dirty.cards.has(id.ubid) && had && sameRecord(had.key, id) ? had.sources : undefined;
       // And what the last try got before the RPC stopped answering: asked once, not again.
       const half = this.halfRead.get(id.ubid);
-      return half && half.key === cardKey(id) ? { ...half.sources, ...stored } : stored;
+      const kept = half && half.key === cardKey(id) ? { ...half.sources, ...stored } : stored;
+      // The registry's own event names the file: that is where it is, whatever was stored, and no chain read is spent asking.
+      const told = this.toldAgentUri(id);
+      return told !== null ? { ...kept, agentUri: told } : kept;
     };
     const registry = cardIds.some((id) => id.agentURI === null && id.agentIds.length > 0 && !(sourcesOf(id) && "agentUri" in sourcesOf(id)!)) ? await this.registry() : null;
     const now2 = Date.now();
@@ -549,6 +573,7 @@ export class ViewCache extends ViewReader {
       } else {
         this.pendingCards.delete(ubid);
       }
+      this.movedUri.delete(ubid);
     }
     for (const ubid of deferred) {
       this.dirty.cards.add(ubid);
@@ -582,7 +607,7 @@ export class ViewCache extends ViewReader {
   // Asked of every identity on every pass, so from what is kept in memory about each card (CardMeta), never the card.
   private cardDue(id: IdentityState, now: number): boolean {
     const c = this.advisories.cardMeta(id.ubid);
-    if (!c || c.key !== cardKey(id) || this.dirty.cards.has(id.ubid) || this.cardIncomplete(id)) return true;
+    if (!c || c.key !== cardKey(id) || this.dirty.cards.has(id.ubid) || this.cardIncomplete(id) || this.movedUri.has(id.ubid)) return true;
     // A pending card with no wait stored is an earlier build's: it has been pending for who knows how long, so it gets the longest.
     if (c.pending) return now - c.at >= (c.wait ?? this.opts.missStaleMs);
     return now - c.at > (c.hasCard ? this.opts.staleMs : this.opts.missStaleMs);
@@ -670,11 +695,47 @@ export class ViewCache extends ViewReader {
   /** Event-only mode never bootstraps or sweeps the old registry after a restart. */
   private eventEligible(id: IdentityState): boolean {
     return this.dirty.holders.has(id.ubid) || this.dirty.cards.has(id.ubid) || this.dirty.contracts.has(id.boundAddress)
-      || this.initialKeys.get(id.ubid) !== cardKey(id) || this.cardIncomplete(id) || this.pendingCards.has(id.ubid);
+      || this.initialKeys.get(id.ubid) !== cardKey(id) || this.cardIncomplete(id) || this.pendingCards.has(id.ubid) || this.movedUri.has(id.ubid);
   }
 
   /** The next batch worth a read, possibly empty: marked first, then never-read newest first, then the stale. */
   private nextBatch(): IdentityState[] {
+    const out = this.chainBatch();
+    // Topped up with the fetch-only retries: they spend none of the allowance the batch was sized by.
+    if (out.length < FETCH_ONLY_BATCH) {
+      const taken = new Set(out.map((id) => id.ubid));
+      for (const id of this.fetchOnly(Date.now())) {
+        if (taken.has(id.ubid)) continue;
+        out.push(id);
+        if (out.length >= FETCH_ONLY_BATCH) break;
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Pending cards whose wait is up and whose retry is a fetch and nothing else: the addresses are
+   * stored, and the holder and the contract's facts aren't due. These don't wait for the chain
+   * allowance - sized by it, ten thousand files that moved host were retried a handful a minute,
+   * which is days. Oldest reading first.
+   */
+  private fetchOnly(now: number): IdentityState[] {
+    const due: { id: IdentityState; at: number }[] = [];
+    for (const ubid of this.pendingCards) {
+      const m = this.advisories.cardMeta(ubid);
+      if (!m || now - m.at < (m.wait ?? this.opts.missStaleMs) || this.inflight.has(ubid) || this.backingOff(ubid, now)) continue;
+      const id = this.store.identities.get(ubid);
+      if (!id) continue;
+      // Both addresses in hand (the registry's from its event will do), for this record as it is now.
+      const known = sameRecord(m.key, id) && m.hasSources && m.tokenUri && (m.agentUri || this.toldAgentUri(id) !== null);
+      if (!known || this.holderDue(id, now) || this.dirty.cards.has(ubid) || this.contractDue(id.boundAddress, now)) continue;
+      due.push({ id, at: m.at });
+    }
+    return due.sort((a, b) => a.at - b.at).slice(0, FETCH_ONLY_BATCH).map((d) => d.id);
+  }
+
+  /** The batch that reads the chain, sized by what the minute's allowance still covers. */
+  private chainBatch(): IdentityState[] {
     const now = Date.now();
     // Event-only mode looks at the candidates; the other mode sweeps, so it walks them all, newest first.
     if (!this.opts.eventOnly) this.newestFirst();

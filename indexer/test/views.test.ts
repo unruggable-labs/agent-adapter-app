@@ -282,6 +282,82 @@ describe("identity views", () => {
     } finally { vi.unstubAllGlobals(); }
   });
 
+  it("a registration file the registry says has moved is read from the new address at once, with no chain read - not from the stored one for ever", async () => {
+    // What happened to ten thousand agents of one collection: the project moved its files to a new
+    // host and said so on the registry (AgentURISet). The old host went away, and every retry asked it.
+    const store = new ProjectionStore(CHAIN, ADAPTER);
+    store.apply(registered(1));
+    store.apply({ blockNumber: 2n, logIndex: 0, eventName: "AgentBound", args: { agentId: 7n, standard: Standard.ERC721, boundAddress: PUNKS, tokenId: 7n, registeredBy: ALICE } });
+    const id = store.identities.get(UBID7)!;
+    const registry = "0x8004a169fb4a3325136eb29fa0ceb6d2e539a432";
+    const { client, calls } = fakeChain(true);
+    const read = client.readContract.bind(client);
+    (client as unknown as { readContract: (a: any) => Promise<unknown> }).readContract = async (args) => {
+      if (args.functionName === "identityRegistry") return registry;
+      if (args.functionName === "tokenURI") {
+        calls.push(`tokenURI ${args.address === registry ? "registry" : "token"}`);
+        return args.address === registry ? "https://old.example/7.json" : `data:application/json,${encodeURIComponent(JSON.stringify({ name: "Compa #7" }))}`;
+      }
+      return read(args);
+    };
+    const asked: string[] = [];
+    vi.stubGlobal("fetch", async (url: string | URL) => {
+      asked.push(String(url));
+      if (String(url).startsWith("https://old.example/")) throw new TypeError("fetch failed"); // the host is gone
+      return new Response(JSON.stringify({ name: "Compa #7 - Zori" }), { headers: { "content-type": "application/json" } });
+    });
+    const views = new ViewCache(store, client, { gapMs: 0, tickMs: 5, retryMs: 60_000, missStaleMs: 6 * 3_600_000, eventOnly: true, rpcRoom: () => 0 });
+    try {
+      await views.refreshMany([id], true);
+      expect(views.summary(id).card?.agentMetadataPending).toBe(true);
+      expect(views.advisories.card(UBID7)?.sources?.agentUri).toBe("https://old.example/7.json");
+      const rpc = calls.filter((c) => c.startsWith("tokenURI")).length;
+      await views.refreshMany([id]); // the wait isn't up, and nothing has changed: not asked again
+      expect(views.summary(id).card?.agentMetadataPending).toBe(true);
+
+      // The registry says where the file is now. The wait isn't up either, but this is news.
+      store.apply({ blockNumber: 3n, logIndex: 0, eventName: "AgentURISet", args: { agentId: 7n, newURI: "https://new.example/7.json" } });
+      expect((views as unknown as { nextBatch: () => IdentityState[] }).nextBatch().map((i) => i.ubid)).toEqual([]); // no allowance, and it isn't yet a fetch-only retry
+      await views.refreshMany([id]);
+      expect(asked.at(-1)).toBe("https://new.example/7.json");
+      expect(views.summary(id).agentName).toBe("Compa #7 - Zori");
+      expect(views.summary(id).card?.agentMetadataPending).toBeUndefined();
+      expect(views.advisories.card(UBID7)?.sources?.agentUri).toBe("https://new.example/7.json");
+      expect(calls.filter((c) => c.startsWith("tokenURI")).length).toBe(rpc); // the event said where: the chain wasn't asked
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it("a pending card whose wait is up is retried though the minute's chain allowance is spent: its retry is a fetch", async () => {
+    const store = new ProjectionStore(CHAIN, ADAPTER);
+    for (const token of [7n, 8n]) store.apply(registered(Number(token), token));
+    for (const token of [7n, 8n]) {
+      store.apply({ blockNumber: 10n + token, logIndex: 0, eventName: "AgentBound", args: { agentId: token, standard: Standard.ERC721, boundAddress: PUNKS, tokenId: token, registeredBy: ALICE } });
+    }
+    const registry = "0x8004a169fb4a3325136eb29fa0ceb6d2e539a432";
+    const { client } = fakeChain(true);
+    const read = client.readContract.bind(client);
+    (client as unknown as { readContract: (a: any) => Promise<unknown> }).readContract = async (args) => {
+      if (args.functionName === "identityRegistry") return registry;
+      if (args.functionName === "tokenURI") return args.address === registry ? `https://agents.example/${args.args[0]}.json` : `data:application/json,${encodeURIComponent(JSON.stringify({ name: "Compa" }))}`;
+      return read(args);
+    };
+    vi.stubGlobal("fetch", async () => new Response("not yet", { status: 404 }));
+    let room = Infinity;
+    const views = new ViewCache(store, client, { gapMs: 0, tickMs: 5, retryMs: 100, missStaleMs: 350, eventOnly: true, rpcRoom: () => room });
+    const next = () => (views as unknown as { nextBatch: () => IdentityState[] }).nextBatch().map((i) => i.tokenId);
+    try {
+      await views.refreshMany([...store.identities.values()], true); // both pending, to be tried again in 100
+      room = 0;
+      const t0 = Date.now();
+      const clock = vi.spyOn(Date, "now").mockReturnValue(t0 + 50);
+      try {
+        expect(next()).toEqual([]); // too soon
+        clock.mockReturnValue(t0 + 500);
+        expect(next().sort()).toEqual([7n, 8n]); // no allowance left, and both are retried all the same
+      } finally { clock.mockRestore(); }
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it("a restart carries on a pending card's wait: the file that wasn't there is not fetched again the moment the process is back", async () => {
     const store = new ProjectionStore(CHAIN, ADAPTER);
     store.apply(registered(1));
