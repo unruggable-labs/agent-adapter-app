@@ -274,6 +274,8 @@ function overviewFrom({ count, newProjects, span, unstamped, events }: LogCounts
   const prior: Window = { from: window.from - len, to: window.from };
   // A window before the first event has nothing in it ("All" always has one before it): not asked, which halves the work.
   const empty = (w: Window) => span.first === null || w.to <= span.first;
+  const counted = store.counts();
+  const registry = store.registryCounts();
   const figures: Record<string, Figure> = {};
   for (const metric of METRICS) figures[metric] = { value: empty(window) ? 0 : count(metric, window), prior: empty(prior) ? 0 : count(metric, prior) };
   figures.projects = { value: empty(window) ? 0 : newProjects(window), prior: empty(prior) ? 0 : newProjects(prior) };
@@ -282,10 +284,10 @@ function overviewFrom({ count, newProjects, span, unstamped, events }: LogCounts
     to: window.to,
     figures,
     totals: {
-      identities: store.counts().identities,
-      registered: store.registryCounts().registered,
-      projects: store.registryCounts().projects,
-      attestations: store.counts().attestations,
+      identities: counted.identities,
+      registered: registry.registered,
+      projects: registry.projects,
+      attestations: counted.attestations,
       events,
       firstEvent: span.first,
       lastEvent: span.last,
@@ -379,43 +381,27 @@ function projectCountsSql(db: DatabaseSync): ProjectCounts {
 
 function projectsFrom({ counts, registered, statements, verified, lastAny }: ProjectCounts, store: StoreView, views: ViewReader, q: ProjectsQuery): { items: ProjectRow[]; total: number; offset: number; limit: number } {
 
-  // From the store: standards, and reputation for the identities that have any statement.
-  const byProject = new Map<Address, { standards: Set<string>; ubids: Hex[]; sample: Hex }>();
-  for (const id of store.identityRefs()) {
-    const p = byProject.get(id.boundAddress) ?? { standards: new Set<string>(), ubids: [], sample: id.ubid };
-    p.standards.add(STANDARD_NAMES[id.standard]);
-    p.ubids.push(id.ubid);
-    byProject.set(id.boundAddress, p);
-  }
-  const attested = store.attestedUbids();
+  // From the store: each project's identities, standards, stars and ratings, added up once.
+  const byProject = store.projectRollup();
 
   let rows: ProjectRow[] = counts.map((c) => {
     const p = byProject.get(c.address);
     // Name, picture and trust base are per address, so any identity of the project whose chain
     // facts the worker has read will do - right after a boot that is the newest, not the oldest.
-    const read = p?.ubids.find((u) => views.advisoryOf(u) !== null) ?? p?.sample;
+    const read = p?.ubids.find((u) => views.advisoryOf(u) !== null) ?? p?.ubids[0];
     const sample = read ? store.identity(read) : undefined;
     const summary = sample ? views.summary(sample) : null;
     const advisory = sample ? views.advisoryOf(sample.ubid) : null;
-    let ratingSum = 0;
-    let ratings = 0;
-    let stars = 0;
-    for (const ubid of p?.ubids ?? []) {
-      if (!attested.has(ubid)) continue;
-      const r = store.reputation(ubid);
-      stars += r.stars;
-      for (const x of r.ratings) {
-        ratingSum += x.value;
-        ratings++;
-      }
-    }
+    const ratingSum = p?.ratingSum ?? 0;
+    const ratings = p?.ratings ?? 0;
+    const stars = p?.stars ?? 0;
     const s = statements.get(c.address);
     return {
       address: c.address,
       name: advisory?.collection?.name ?? summary?.contractName ?? null,
       image: shownPicture(advisory?.collection?.image ?? summary?.card?.image ?? null),
       website: advisory?.collection?.externalLink ?? null,
-      standards: [...(p?.standards ?? [])],
+      standards: (p?.standards ?? []).map((s) => STANDARD_NAMES[s]),
       identities: c.identities,
       registered: registered.get(c.address) ?? 0,
       attestations: s?.n ?? 0,
@@ -571,10 +557,18 @@ export class Facts {
   private made: ProjectCounts | null = null;
 
   constructor(db: DatabaseSync) {
+    // Three plain reads, put together here. As one query - the events joined to their blocks,
+    // the wallet taken from each event's arguments where it has one - it opened every event's
+    // arguments to look, and took three times as long.
     const read = db
-      .prepare("SELECT e.block_number AS number, b.number AS block, b.timestamp AS ts, e.event_name AS name, e.ubid AS ubid, e.bound_address AS bound, e.actor AS actor, e.attestation_type AS type, CASE WHEN e.event_name = 'CounterfactualAgentWalletSet' THEN lower(json_extract(e.args, '$.newWallet')) END AS wallet FROM events e LEFT JOIN blocks b ON b.number = e.block_number ORDER BY e.block_number, e.log_index")
-      .all() as { number: number; block: number | null; ts: number | null; name: string; ubid: string | null; bound: string | null; actor: string | null; type: number | null; wallet: string | null }[];
-    this.rows = read.map((r) => ({ number: r.number, ts: r.block === null ? null : r.ts, block: r.block !== null, name: r.name, ubid: r.ubid, bound: r.bound, actor: r.actor, type: r.type, wallet: r.wallet }));
+      .prepare("SELECT block_number AS number, log_index AS at, event_name AS name, ubid, bound_address AS bound, actor, attestation_type AS type FROM events ORDER BY block_number, log_index")
+      .all() as { number: number; at: number; name: string; ubid: string | null; bound: string | null; actor: string | null; type: number | null }[];
+    const blocks = new Map((db.prepare("SELECT number, timestamp FROM blocks").all() as { number: number; timestamp: number | null }[]).map((b) => [b.number, b.timestamp]));
+    const wallets = new Map((db.prepare("SELECT block_number AS number, log_index AS at, lower(json_extract(args, '$.newWallet')) AS wallet FROM events WHERE event_name = 'CounterfactualAgentWalletSet'").all() as { number: number; at: number; wallet: string | null }[]).map((w) => [`${w.number}:${w.at}`, w.wallet]));
+    this.rows = read.map((r) => {
+      const block = blocks.has(r.number);
+      return { number: r.number, ts: block ? blocks.get(r.number)! : null, block, name: r.name, ubid: r.ubid, bound: r.bound, actor: r.actor, type: r.type, wallet: r.name === "CounterfactualAgentWalletSet" ? wallets.get(`${r.number}:${r.at}`) ?? null : null };
+    });
     for (const r of this.rows) {
       if (r.block) this.timeOf.set(r.number, r.ts);
       if (r.ubid !== null && r.bound !== null) {

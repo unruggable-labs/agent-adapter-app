@@ -202,6 +202,10 @@ describe("the registry read from its rows", () => {
     for (const [ubid, trail] of a.store.history) expect(sql.historyOf(ubid), ubid).toEqual(trail);
     for (const [id, agent] of a.store.agents) expect(sql.agent(id)).toEqual(agent);
     expect(a.store.agents.size).toBe(2);
+    // What the stats' table of projects adds up - identities, standards, stars, ratings - a project at a time.
+    const rollup = sql.projectRollup();
+    expect(rollup).toEqual(a.store.projectRollup());
+    expect([...rollup.values()].some((p) => p.ratings > 0 && p.stars > 0 && p.ubids.length > 3)).toBe(true);
     for (const who of [address(0xc1), address(0xc2), WHALE, PUNKS, address(0x99)]) expect(sql.resolveWallet(who), who).toEqual(a.store.resolveWallet(who));
     expect(sql.resolveWallet(address(0xc1))?.designation?.ubid).toBe(a.tokens[2].ubid);
     expect(sql.identity(a.ubidOf(Standard.ERC721, PUNKS, 123_456n))).toBeUndefined();

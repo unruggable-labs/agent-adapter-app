@@ -124,6 +124,15 @@ function later(a: OrderKey, b: OrderKey): boolean {
   return a.blockNumber > b.blockNumber || (a.blockNumber === b.blockNumber && a.logIndex > b.logIndex);
 }
 
+/** One project's identities and what they add up to (`StoreView.projectRollup`). */
+export interface ProjectRollup {
+  ubids: Hex[];
+  standards: Standard[];
+  stars: number;
+  ratingSum: number;
+  ratings: number;
+}
+
 /**
  * What can be read about the registry, whatever holds it. The fold holds it in memory
  * (ProjectionStore, below); a process that only answers requests reads the same state from the
@@ -150,6 +159,12 @@ export abstract class StoreView {
   abstract historyOf(ubid: Hex): readonly HistoryEntry[];
   /** Every identity's UBID, what it is bound to and under which standard, in the order they came to be. */
   abstract identityRefs(): Iterable<{ ubid: Hex; boundAddress: Address; standard: Standard }>;
+  /**
+   * What a table of projects adds up, a project (a bound address) at a time: its identities in
+   * the order they came to be, the standards among them in the order each first appeared, their
+   * stars, and their ratings - the sum of every rater's latest live rating and how many there are.
+   */
+  abstract projectRollup(): Map<Address, ProjectRollup>;
   /** The UBIDs anything has been said about. */
   abstract attestedUbids(): Set<Hex>;
   /** The identities bound to one contract or address, in the order they came to be. */
@@ -380,6 +395,25 @@ export class ProjectionStore extends StoreView {
 
   identityRefs(): Iterable<IdentityState> {
     return this.identities.values();
+  }
+
+  projectRollup(): Map<Address, ProjectRollup> {
+    const out = new Map<Address, ProjectRollup>();
+    const attested = this.attestedUbids();
+    for (const id of this.identities.values()) {
+      const p = out.get(id.boundAddress) ?? { ubids: [], standards: [], stars: 0, ratingSum: 0, ratings: 0 };
+      p.ubids.push(id.ubid);
+      if (!p.standards.includes(id.standard)) p.standards.push(id.standard);
+      // Reputation is folded only for identities that have statements: the rest have none.
+      if (attested.has(id.ubid)) {
+        const r = this.reputation(id.ubid);
+        p.stars += r.stars;
+        for (const x of r.ratings) p.ratingSum += x.value;
+        p.ratings += r.ratings.length;
+      }
+      out.set(id.boundAddress, p);
+    }
+    return out;
   }
 
   identitiesBoundTo(address: Address): IdentityState[] {
