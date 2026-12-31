@@ -714,6 +714,10 @@ input, textarea, select { font: inherit; color: inherit; }
 
 /* Wide tables scroll inside their card; the page itself never stretches. */
 .table-scroll { overflow-x: auto; }
+/* A row of filters above a list. On a phone each is a row of its own, the full width. */
+@media (max-width: 620px) {
+  .filter-row > * { flex: 1 1 100%; width: 100% !important; max-width: none !important; }
+}
 .table td { max-width: 420px; overflow: hidden; text-overflow: ellipsis; }
 
 /* Fixed-position tooltip bubble (see Tip in ui.tsx) — immune to scroll-container clipping. */

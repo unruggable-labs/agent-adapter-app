@@ -72,11 +72,8 @@ export function EnsPage() {
         {signer ? <YourNames owner={signer.address} /> : <Empty kind="wallet" height={120}>Connect a wallet to see your .eth names.</Empty>}
       </Section>
 
-      <Section
-        label="All ENS agents"
-        actions={data && data.counts.ok + data.counts.orphaned > 0 ? <span className="t3 small">{fmt(data.counts.ok)} controlled · {fmt(data.counts.orphaned)} with nobody in control</span> : undefined}
-      >
-        <div className="row wrap" style={{ gap: 8, marginBottom: 12 }}>
+      <Section label="All ENS agents">
+        <div className="row wrap filter-row" style={{ gap: 8, marginBottom: 12 }}>
           <input className="input" style={{ width: 200 }} placeholder="Filter by name" value={typed} onChange={(e) => setTyped(e.target.value)} aria-label="Filter by name" />
           <div style={{ width: 220 }}>
             <MultiSelect
@@ -91,12 +88,9 @@ export function EnsPage() {
           <div style={{ width: 160 }}>
             <MultiSelect options={[...VERSIONS]} values={versions} onChange={(v) => setParam("version", v.length === 1 ? v[0].slice(-1) : "")} placeholder="Any ENS version" floating />
           </div>
-          {data && asked === null && data.counts.orphaned > 0 && (
-            <button className="agent-link small" onClick={() => setParam("status", "all")}>Show the {fmt(data.counts.orphaned)} nobody controls</button>
-          )}
           {filtered && data && <span className="hint" style={{ margin: 0 }}>{fmt(data.total)} {data.total === 1 ? "match" : "matches"}</span>}
         </div>
-        <div className="table-wrap">
+        <div className="table-scroll">
           <table className="table clickable">
             <thead>
               <tr>
