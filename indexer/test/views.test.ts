@@ -358,6 +358,45 @@ describe("identity views", () => {
     } finally { vi.unstubAllGlobals(); }
   });
 
+  it("the day's chain allowance spent, the worker still fetches the files that weren't there - and asks the chain nothing", async () => {
+    // What kept ten thousand cards waiting: the allowance ran out each morning, and the worker stopped whole until midnight.
+    const store = new ProjectionStore(CHAIN, ADAPTER);
+    store.apply(registered(1));
+    store.apply({ blockNumber: 2n, logIndex: 0, eventName: "AgentBound", args: { agentId: 7n, standard: Standard.ERC721, boundAddress: PUNKS, tokenId: 7n, registeredBy: ALICE } });
+    const id = store.identities.get(UBID7)!;
+    const registry = "0x8004a169fb4a3325136eb29fa0ceb6d2e539a432";
+    const { client, calls } = fakeChain(true);
+    const read = client.readContract.bind(client);
+    (client as unknown as { readContract: (a: any) => Promise<unknown> }).readContract = async (args) => {
+      if (args.functionName === "identityRegistry") return registry;
+      if (args.functionName === "tokenURI") return args.address === registry ? "https://agents.example/7.json" : `data:application/json,${encodeURIComponent(JSON.stringify({ name: "Compa #7" }))}`;
+      return read(args);
+    };
+    let published = false;
+    vi.stubGlobal("fetch", async () => (published ? new Response(JSON.stringify({ name: "Compa #7 - Zori" }), { headers: { "content-type": "application/json" } }) : new Response("not yet", { status: 404 })));
+    let spent = false;
+    let on = true;
+    const views = new ViewCache(store, client, { gapMs: 0, tickMs: 5, retryMs: 20, missStaleMs: 40, eventOnly: true, canReadRpc: () => !spent, canFetch: () => on, rpcRoom: () => (spent ? 0 : Infinity) });
+    try {
+      await views.refreshMany([id], true); // not there: pending
+      expect(views.summary(id).card?.agentMetadataPending).toBe(true);
+      spent = true;
+      on = false;
+      published = true;
+      const before = calls.length;
+      views.start();
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      expect(views.summary(id).card?.agentMetadataPending).toBe(true); // switched off: nothing is fetched
+      on = true;
+      await vi.waitFor(() => expect(views.summary(id).agentName).toBe("Compa #7 - Zori"), { timeout: 2000 });
+      expect(views.summary(id).card?.agentMetadataPending).toBeUndefined();
+      expect(calls.slice(before)).toEqual([]); // and the chain was asked nothing
+    } finally {
+      views.stop();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("a restart carries on a pending card's wait: the file that wasn't there is not fetched again the moment the process is back", async () => {
     const store = new ProjectionStore(CHAIN, ADAPTER);
     store.apply(registered(1));

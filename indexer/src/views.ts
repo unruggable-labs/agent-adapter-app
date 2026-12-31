@@ -72,6 +72,8 @@ export interface ViewWorkerOptions {
   txRefBatch: number;
   /** After the RPC fails a read (rate limit, timeout), wait this long before trying that record again. */
   retryMs: number;
+  /** Whether the worker may work at all, chain allowance or none: false where it is switched off or the chain is stopped. */
+  canFetch: () => boolean;
   tickMs: number;
   /**
    * Event-only mode: out-of-date cards read again per hour when the worker has nothing else to do,
@@ -283,7 +285,7 @@ export class ViewCache extends ViewReader {
     advisories?: AdvisoryStore,
   ) {
     super(store, advisories ?? new AdvisoryStore());
-    this.opts = { eventOnly: false, canReadRpc: () => true, rpcRoom: () => Infinity, ticked: () => {}, concurrency: 2, batch: 100, gapMs: 250, staleMs: 24 * 60 * 60_000, missStaleMs: 6 * 60 * 60_000, txRefBatch: 20, retryMs: 2 * 60_000, tickMs: 1000, backfillPerHour: 0, log: () => {}, ...opts };
+    this.opts = { eventOnly: false, canReadRpc: () => true, canFetch: () => true, rpcRoom: () => Infinity, ticked: () => {}, concurrency: 2, batch: 100, gapMs: 250, staleMs: 24 * 60 * 60_000, missStaleMs: 6 * 60 * 60_000, txRefBatch: 20, retryMs: 2 * 60_000, tickMs: 1000, backfillPerHour: 0, log: () => {}, ...opts };
     this.dirty = this.advisories.dirty;
     if (this.opts.eventOnly) this.initialKeys = new Map([...this.store.identities.values()].map((id) => [id.ubid, cardKey(id)]));
     for (const id of this.store.identities.values()) if (this.advisories.cardMeta(id.ubid)?.pending) this.pendingCards.add(id.ubid);
@@ -941,7 +943,16 @@ export class ViewCache extends ViewReader {
   private pump() {
     if (!this.timer) return;
     this.opts.ticked();
-    if (!this.opts.canReadRpc()) return;
+    if (!this.opts.canReadRpc()) {
+      // The chain allowance is spent (the day's, most often, by a morning of new records). What
+      // needs none of it still goes: the files that weren't there are fetched again all the same.
+      if (this.opts.canFetch()) while (this.inflightBatches < this.opts.concurrency) {
+        const ids = this.fetchOnly(Date.now());
+        if (ids.length === 0) break;
+        this.launch(ids);
+      }
+      return;
+    }
     if (!this.requestedCardBusy) for (const ubid of this.requestedCards) {
       this.requestedCards.delete(ubid);
       const id = this.store.identities.get(ubid);
@@ -968,17 +979,22 @@ export class ViewCache extends ViewReader {
         if (this.inflightBatches === 0) this.backfillOne();
         break;
       }
-      this.inflightBatches++;
-      for (const id of ids) this.inflight.add(id.ubid);
-      this.refreshMany(ids)
-        .catch(() => {})
-        .then(() => sleep(this.opts.gapMs))
-        .finally(() => {
-          for (const id of ids) this.inflight.delete(id.ubid);
-          this.inflightBatches--;
-          this.pump();
-        });
+      this.launch(ids);
     }
+  }
+
+  /** Read a batch in the background, and look for the next once it is done. */
+  private launch(ids: IdentityState[]) {
+    this.inflightBatches++;
+    for (const id of ids) this.inflight.add(id.ubid);
+    this.refreshMany(ids)
+      .catch(() => {})
+      .then(() => sleep(this.opts.gapMs))
+      .finally(() => {
+        for (const id of ids) this.inflight.delete(id.ubid);
+        this.inflightBatches--;
+        this.pump();
+      });
   }
 }
 

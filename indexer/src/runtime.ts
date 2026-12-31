@@ -231,7 +231,7 @@ export class ChainRuntime implements ChainInfo {
     // Chain facts around each identity are read by this worker, never on a request, and kept in the
     // network's SQLite file beside the event log so a restart starts warm.
     this.advisories = new AdvisoryStore(o.log?.connection ?? null);
-    this.views = new ViewCache(o.store, o.client, { ...(this.enrichmentMode === "events" ? { eventOnly: true, batch: 10, concurrency: 1, gapMs: 1000, backfillPerHour: o.cardBackfillPerHour ?? 0 } : {}), canReadRpc: () => this.enrichmentMode !== "off" && this.canReadRpc("enrichment"), rpcRoom: () => this.rpcRoom("enrichment") - (this.ensWorker?.waiting ? ENS_ROOM : 0), ticked: () => this.ok("worker"), log: (line) => this.say(line) }, this.advisories);
+    this.views = new ViewCache(o.store, o.client, { ...(this.enrichmentMode === "events" ? { eventOnly: true, batch: 10, concurrency: 1, gapMs: 1000, backfillPerHour: o.cardBackfillPerHour ?? 0 } : {}), canReadRpc: () => this.enrichmentMode !== "off" && this.canReadRpc("enrichment"), canFetch: () => this.enrichmentMode !== "off" && !this.offline && !this.stopped, rpcRoom: () => this.rpcRoom("enrichment") - (this.ensWorker?.waiting ? ENS_ROOM : 0), ticked: () => this.ok("worker"), log: (line) => this.say(line) }, this.advisories);
     if (o.store.chainId === ENS_CHAIN_ID) {
       const names = new EnsStore(o.log?.connection ?? null);
       const worker = new EnsWorker(names, o.ensSource ?? ensSourceFor(o.client), { staleMs: o.ensStaleMs, log: (line) => this.say(line), changed: (contract, tokenId) => this.manifestChanged(contract, tokenId) });
