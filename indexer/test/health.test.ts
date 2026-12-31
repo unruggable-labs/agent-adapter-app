@@ -191,8 +191,10 @@ describe("no background work goes unwatched", () => {
     expect((await checkHealth([runtime], { ...opts, statsThread: true })).checks.stats_thread).toEqual({ status: "pass" });
     const down = await checkHealth([runtime], { ...opts, statsThread: false });
     expect(down.checks.stats_thread).toMatchObject({ status: "warn" });
-    // It changes nothing else about the answer: the same checks say the same things.
-    expect({ ...down.checks, stats_thread: undefined }).toEqual({ ...b.checks, stats_thread: undefined });
+    // It changes nothing else about the answer: the same checks, each with the status it had
+    // (their details carry ages and timings, which two answers needn't share).
+    const statuses = (checks: Record<string, { status: string }>) => Object.fromEntries(Object.entries(checks).filter(([name]) => name !== "stats_thread").map(([name, c]) => [name, c.status]));
+    expect(statuses(down.checks)).toEqual(statuses(b.checks));
     const asked = await checkHealth([runtime], { ...opts, ownedNames: { lastOkAt: null, failures: 0, error: null } });
     expect(asked.checks.enswhois_names).toEqual({ status: "pass" });
     expect((await checkHealth([runtime], { ...opts, ownedNames: { lastOkAt: null, failures: 3, error: "enswhois answered 429" } })).checks.enswhois_names).toMatchObject({ status: "warn" });
