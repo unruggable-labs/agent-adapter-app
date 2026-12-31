@@ -13,7 +13,8 @@ import { ProjectionStore } from "./projection.js";
 import { ChainRuntime } from "./runtime.js";
 import { startServer, type ServedChain } from "./server.js";
 import { existsSync } from "node:fs";
-import { openChain } from "./reader.js";
+import { openChain, type ChainFile } from "./reader.js";
+import { startStatsThread } from "./stats-aside.js";
 
 /**
  * The indexer for public chains. The local devnet is served by `run-demo.ts --serve` (it deploys
@@ -219,6 +220,7 @@ function serveFiles(names: NetworkName[], several: boolean, dataDir: string): vo
   configureGatewayCache(join(dataDir, "cache"), gatewayCacheBytes(), false);
   configurePictures(join(dataDir, "pictures"), { savedElsewhere: true });
   const chains: ServedChain[] = [];
+  const opened: { info: ChainFile; path: string }[] = [];
   const failed: { slug: string; error: string }[] = [];
   for (const name of names) {
     const net = NETWORKS[name];
@@ -226,10 +228,12 @@ function serveFiles(names: NetworkName[], several: boolean, dataDir: string): vo
     try {
       if (net.fromBlock === null) continue;
       if (!existsSync(path)) throw new Error(`${path} isn't there yet: the indexing process makes it`);
-      chains.push(openChain({
+      const info: ChainFile = {
         slug: name, label: LABELS[name], host: "host" in net ? net.host : undefined, testnet: "testnet" in net ? net.testnet : false, chainId: net.chainId, adapter: net.adapter,
         upgradeBlock: "upgradeBlock" in net && net.upgradeBlock > net.fromBlock ? net.upgradeBlock : null,
-      }, path));
+      };
+      chains.push(openChain(info, path));
+      opened.push({ info, path });
     } catch (e) {
       const error = e instanceof Error ? e.message.split("\n")[0] : String(e);
       console.error(`[${name}] CAN'T BE SERVED, carrying on without it: ${error}`);
@@ -238,7 +242,14 @@ function serveFiles(names: NetworkName[], several: boolean, dataDir: string): vo
   }
   if (chains.length === 0) throw new Error(`none of ${names.join(", ")} can be served${failed.length ? `: ${failed.map((f) => `${f.slug} (${f.error})`).join("; ")}` : ""}`);
   const port = several ? HUB_PORT : NETWORKS[names[0]].port;
-  startServer(chains, port, { failed, dataDir, keepAnswers: true, workers: apiWorkers() });
+  // The stats on a thread of their own, so a count over a whole event log holds up nothing else (stats-aside.ts). STATS_THREAD=0 turns it off.
+  let statsThread: (() => boolean) | undefined;
+  if (process.env.STATS_THREAD !== "0") {
+    const aside = startStatsThread({ dataDir, gatewayCacheBytes: gatewayCacheBytes(), staleMs: 30 * 60_000, chains: opened }, { log: (line) => console.log(line) });
+    for (const c of chains) c.statsAside = (sub) => aside.ask(c.slug, sub);
+    statsThread = () => chains.every((c) => aside.has(c.slug));
+  }
+  startServer(chains, port, { failed, dataDir, keepAnswers: true, workers: apiWorkers(), statsThread });
   console.log(`API + UI for ${chains.map((c) => c.slug).join(", ")} on http://127.0.0.1:${port}, from their files`);
 }
 

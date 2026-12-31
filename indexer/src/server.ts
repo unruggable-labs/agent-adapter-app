@@ -82,6 +82,8 @@ export interface ServerOptions {
   keepAnswers?: boolean;
   /** How many processes answer for this site, this one included: each allows its share of a caller's allowance (ratelimit.ts). */
   workers?: number;
+  /** Whether the stats thread is up for every chain it was given (stats-aside.ts), where this process has one: a health check. */
+  statsThread?: () => boolean;
 }
 
 /**
@@ -261,6 +263,7 @@ export function startServer(chains: ServedChain[], port: number, opts: ServerOpt
       const { code, body } = await healthResponse(seen, req.headers.authorization, {
         token: process.env.HEALTH_TOKEN, failed: opts.failed, dataDir: opts.dataDir, version: VERSION,
         ownedNames: seen.some((c) => c.ens) ? ownedNames.health : undefined,
+        statsThread: opts.statsThread?.(),
         service: process.env.HEALTH_SERVICE ?? (seen.every((c) => c.testnet) ? "adapterscan-testnet" : "adapterscan"),
       });
       res.writeHead(code, { "content-type": "application/json", "cache-control": "no-store" });

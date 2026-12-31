@@ -186,6 +186,15 @@ what it can answer at once is set by how long an answer takes, and three things 
   the two to the same answers, and a log past two million events is counted by the SQL. The
   answers are also kept until the log changes (`keptStats`, `indexer/src/service.ts`), and the
   page asks for a chain's whole view in one request (`/api/stats/page`).
+- **Stats are worked out on a thread of their own.** Making a chain's stats afresh, each time its
+  log changes, is a second and a half of Ethereum's (it was four before the projects table was
+  added up from the identities' own columns). On the thread that answers requests that was a
+  second and a half of nothing else answered; each API process now has a second thread for it
+  (`stats-aside.ts`, `stats-thread.ts`), which opens the files for itself and answers with the
+  same code. If the thread isn't up or takes over thirty seconds the process answers itself, as
+  before, and `stats_thread` warns. `STATS_THREAD=0` turns it off. Measured on the box
+  (31 Dec 2026): the slowest of the ordinary requests made while Ethereum's stats were being
+  made was 1.65 s without the thread and 0.04 s with it.
 - **Several processes.** `API_WORKERS=2` in `/etc/adapter.env` makes each `adapter-api@` unit two
   processes on its one port (the kernel deals connections between them), so a slow answer holds up
   one of them and there are two threads. Each allows its share of a caller's rate limit. A file
@@ -231,6 +240,7 @@ The monitor reads `status` and `failing` (the keys of the checks that fail, comm
 | `ens_mainnet` | The reading of ENS names behind bound tokens, whether anyone still controls each, and their manifests (every minute, Ethereum only) | `warn` past 150 s, never worse: new ENS-bound agents have no name or manifest yet, and a name that was stranded or changed hands isn't flagged. Also late while the enrichment allowance has no room for it |
 | `enswhois_names` | api.enswhois.com again, asked by the API for the .eth names a wallet holds: the create page's list to pick from (`/api/ens-names/<address>`, `indexer/src/ens-names.ts`) | `warn` after 3 failed lookups in a row, never worse: the create page still takes a typed name. Uses the same `ENSWHOIS_API_KEY`; without it the whole box shares enswhois's 5 requests a minute. A key enswhois rejects is a `warn` on both checks: the asking carries on without it |
 | `enswhois_mainnet` | api.enswhois.com, asked for the name behind a v1 ENS token (a hash, which the chain can't reverse) | `warn` after 3 failed lookups in a row, never worse: new v1 ENS-bound agents wait for their name and manifest. Everything already read is served as it is. Judged by how its last lookups went, not by a probe, since it is only asked when a new name turns up. `ENSWHOIS_API_KEY` in `/etc/adapter.env` lifts its 5-a-minute limit |
+| `stats_thread` | The thread each API process works the stats out on (`indexer/src/stats-aside.ts`), in whichever process answered the check | `warn`, never worse: stats are still answered, by the process itself, and its other answers wait while they are |
 | `tables` | The list tables the API reads | `fail`: they aren't built (a moment during a deploy, or the indexer hasn't started) |
 | `api` | The identities list, asked in process as a page asks it | `fail`: the API isn't answering lists |
 | `disk` | Space where the data lives | `warn` at 80%, `fail` at 90%: a full disk stops every write |

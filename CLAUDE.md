@@ -35,7 +35,9 @@ tooltips kept to the fewest sentences that do the job.
   The API process keeps each answer until a chain's file changes
   (five seconds at most; stats until the log changes) and `API_WORKERS` makes it several processes on
   the one port; `npm run loadtest` measures what it answers a second (deploy/README.md, "Many
-  requests at once"). `/api/health` (`health.ts`, bearer `HEALTH_TOKEN`) is the outside monitor's: pass, warn or
+  requests at once"). The stats are worked out on a second thread in each API process
+  (`stats-aside.ts`, `stats-thread.ts`, started through `stats-thread-boot.mjs`), so a count over a
+  whole event log holds up no other answer; the process answers them itself if the thread isn't up. `/api/health` (`health.ts`, bearer `HEALTH_TOKEN`) is the outside monitor's: pass, warn or
   fail per check; `/api/ready` is the open yes or no a deploy waits on. The event log is
   kept in SQLite (`eventlog.ts`, `data/<network>.sqlite`, `node:sqlite`, no native deps): a
   restart folds from the file and syncs from its checkpoint; a reorg truncates the log at the

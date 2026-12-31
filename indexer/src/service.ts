@@ -38,6 +38,12 @@ export interface ApiChain extends ChainScope {
   adapter: Address;
   /** The chain's SQLite file, where it has one: the stats are queries over its event log. */
   db?: DatabaseSync;
+  /**
+   * The chain's stats, worked out somewhere other than the thread that answers requests
+   * (stats-aside.ts); the subpath is this API's own (`stats/page?...`). Rejects where it can't,
+   * and the answer is then worked out here.
+   */
+  statsAside?: (sub: string) => Promise<ApiResponse>;
   status(): ChainStatus;
 }
 
@@ -286,6 +292,13 @@ export async function handleApi(all: ApiChain[], subpath: string): Promise<ApiRe
     if (chains.length !== 1) return { status: 400, body: toJson({ error: "stats are per chain: name one with ?chain=", chains: chains.map((c) => c.slug) }) };
     const c = chains[0];
     if (!c.db) return { status: 503, body: toJson({ error: "stats need the event log; this indexer runs without one" }) };
+    if (c.statsAside) {
+      try {
+        return await c.statsAside(`${parts.join("/")}?${params.toString()}`);
+      } catch {
+        // Not up, or not in time: worked out here, as it was before there was anywhere else.
+      }
+    }
     const db = c.db;
     const window = windowFrom(params);
     // Kept until the chain has new events (see `keptStats`). CSV is a download, made each time.

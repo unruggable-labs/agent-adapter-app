@@ -186,6 +186,13 @@ describe("no background work goes unwatched", () => {
     expect((await checkHealth([failing as never], opts)).checks.enswhois_mainnet).toMatchObject({ status: "warn" });
     // And enswhois as the API asks it, for a wallet's names: there only on the site that does.
     expect(b.checks.enswhois_names).toBeUndefined();
+    // The stats thread, where the process has one: up is a pass, down a warning and never worse (the process answers the stats itself).
+    expect(b.checks.stats_thread).toBeUndefined();
+    expect((await checkHealth([runtime], { ...opts, statsThread: true })).checks.stats_thread).toEqual({ status: "pass" });
+    const down = await checkHealth([runtime], { ...opts, statsThread: false });
+    expect(down.checks.stats_thread).toMatchObject({ status: "warn" });
+    // It changes nothing else about the answer: the same checks say the same things.
+    expect({ ...down.checks, stats_thread: undefined }).toEqual({ ...b.checks, stats_thread: undefined });
     const asked = await checkHealth([runtime], { ...opts, ownedNames: { lastOkAt: null, failures: 0, error: null } });
     expect(asked.checks.enswhois_names).toEqual({ status: "pass" });
     expect((await checkHealth([runtime], { ...opts, ownedNames: { lastOkAt: null, failures: 3, error: "enswhois answered 429" } })).checks.enswhois_names).toMatchObject({ status: "warn" });

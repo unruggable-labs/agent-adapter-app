@@ -50,6 +50,8 @@ export interface HealthOptions {
   dataDir?: string;
   /** How looking up a wallet's ENS names has gone (ens-names.ts), on the site that does it. */
   ownedNames?: { lastOkAt: number | null; failures: number; error: string | null; keyRejected?: boolean };
+  /** Whether the thread the stats are worked out on is up (stats-aside.ts), where the process has one. */
+  statsThread?: boolean;
   service: string;
   version: string;
   now?: () => number;
@@ -152,6 +154,10 @@ export async function checkHealth(chains: ServedChain[], opts: HealthOptions): P
   // list to pick from. Without it the wizard still takes a typed name.
   const owned = opts.ownedNames;
   if (owned) add("enswhois_names", () => (owned.failures >= 3 ? { status: "warn", detail: `enswhois has failed the last ${owned.failures} lookups of a wallet's names` } : owned.keyRejected ? { status: "warn", detail: KEY_REJECTED } : { status: "pass" }));
+
+  // The thread the stats are worked out on. Without it they are still answered, by the thread
+  // that answers everything else - which waits a second or two each time a chain's log changes.
+  if (opts.statsThread !== undefined) add("stats_thread", () => (opts.statsThread ? { status: "pass" } : { status: "warn", detail: "the stats thread isn't up: stats are worked out by the process itself, and hold up its other answers while they are" }));
 
   // The tables lists are asked of. Without them a page can't be answered from the file.
   if (chains.some((c) => c.readModel)) add("tables", () => (chains.every((c) => !c.readModel || c.readModel.usable) ? { status: "pass" } : { status: "fail", detail: "the list tables are not built" }));
