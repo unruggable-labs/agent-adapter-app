@@ -49,7 +49,20 @@ function fmtDate(t: string): string {
   return d.toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "UTC" });
 }
 
-export function LineChart({ series, height = 280, emptyText = "Nothing in this window." }: { series: ChartSeries[]; height?: number; emptyText?: string }) {
+/** Whether the bucket that starts on `t` (a UTC date) is still going: its numbers are only so far. */
+function unfinished(t: string, bucket: "day" | "week" | "month"): boolean {
+  const end = new Date(`${t}T00:00:00Z`);
+  if (bucket === "month") end.setUTCMonth(end.getUTCMonth() + 1);
+  else end.setUTCDate(end.getUTCDate() + (bucket === "week" ? 7 : 1));
+  return end.getTime() > Date.now();
+}
+
+/**
+ * `bucket` is what a point covers. Given it, a last point whose day, week or month isn't over is
+ * drawn as unfinished - a dotted last stretch and a hollow dot - so a morning's count doesn't read
+ * as a fall.
+ */
+export function LineChart({ series, height = 280, emptyText = "Nothing in this window.", bucket }: { series: ChartSeries[]; height?: number; emptyText?: string; bucket?: "day" | "week" | "month" }) {
   const [hover, setHover] = useState<number | null>(null);
   const [box, W] = useWidth<HTMLDivElement>();
   const tip = useRef<HTMLDivElement>(null);
@@ -67,6 +80,7 @@ export function LineChart({ series, height = 280, emptyText = "Nothing in this w
   const path = (pts: { v: number }[]) => pts.map((p, i) => `${i === 0 ? "M" : "L"}${x(i).toFixed(1)} ${y(p.v).toFixed(1)}`).join(" ");
   const labelEvery = Math.max(1, Math.ceil(n / Math.max(2, Math.floor(W / 110))));
   const dates = series[0]?.points ?? [];
+  const partial = !!bucket && n > 0 && unfinished(dates[n - 1].t, bucket);
 
   // The measured wrapper is always rendered, empty state included, so the width is known by the
   // time the first data arrives.
@@ -102,8 +116,13 @@ export function LineChart({ series, height = 280, emptyText = "Nothing in this w
         {series.map((s) => (
           <g key={s.key}>
             {/* The whole draws first, wider and quieter, so its parts sit over it and it still shows where they coincide. */}
-            <path d={path(s.points)} fill="none" stroke={s.color} strokeWidth={s.whole ? 3.5 : 2} strokeOpacity={s.whole && series.length > 1 ? 0.55 : 1} strokeLinejoin="round" strokeLinecap="round" />
-            <circle cx={x(n - 1)} cy={y(s.points[n - 1].v)} r={4} fill={s.color} />
+            <path d={path(partial ? s.points.slice(0, n - 1) : s.points)} fill="none" stroke={s.color} strokeWidth={s.whole ? 3.5 : 2} strokeOpacity={s.whole && series.length > 1 ? 0.55 : 1} strokeLinejoin="round" strokeLinecap="round" />
+            {partial && n > 1 && (
+              <line x1={x(n - 2)} y1={y(s.points[n - 2].v)} x2={x(n - 1)} y2={y(s.points[n - 1].v)} stroke={s.color} strokeWidth={s.whole ? 3.5 : 2} strokeOpacity={s.whole && series.length > 1 ? 0.55 : 1} strokeLinecap="round" strokeDasharray={s.whole ? "1 7" : "1 5"} />
+            )}
+            {partial
+              ? <circle cx={x(n - 1)} cy={y(s.points[n - 1].v)} r={3.5} fill="var(--surface-1)" stroke={s.color} strokeWidth={2} />
+              : <circle cx={x(n - 1)} cy={y(s.points[n - 1].v)} r={4} fill={s.color} />}
           </g>
         ))}
         {hover !== null && (
@@ -115,7 +134,7 @@ export function LineChart({ series, height = 280, emptyText = "Nothing in this w
       </svg>
       {hover !== null && (
         <div ref={tip} className="chart-tip" style={{ left: Math.max(8, Math.min(x(hover) - tipWidth / 2, W - tipWidth - 8)) }}>
-          <div className="chart-tip-date">{fmtDate(dates[hover].t)}</div>
+          <div className="chart-tip-date">{fmtDate(dates[hover].t)}{partial && hover === n - 1 && " - so far"}</div>
           {series.map((s) => (
             <div key={s.key} className="chart-tip-row"><span className="chart-swatch" style={{ background: s.color }} />{s.label}<b className="num">{s.points[hover].v.toLocaleString("en-US")}</b></div>
           ))}

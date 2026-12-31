@@ -357,7 +357,7 @@ export function StatsPage({ chains: offered, allChains = false }: { chains: Netw
             <button className="btn btn-ghost btn-sm" onClick={() => setCompare([])}>Clear</button>
           </div>
         )}
-        {shown ? <LineChart series={chart} /> : <div className="chart-empty" style={{ height: 280 }}><Skeleton w="40%" /></div>}
+        {shown ? <LineChart bucket={bucket} series={chart} /> : <div className="chart-empty" style={{ height: 280 }}><Skeleton w="40%" /></div>}
         {shown && Object.values(shown.overview).some((o) => o.totals.blocksWithoutTimestamp > 0) && (
           <p className="hint" style={{ margin: "8px 0 0" }}>Some older blocks are still being dated by the indexer; they join the chart as that finishes.</p>
         )}
@@ -380,7 +380,7 @@ export function StatsPage({ chains: offered, allChains = false }: { chains: Netw
             })}
           </div>
         )}
-        {shown ? <LineChart series={statements.filter((s) => !hidden.includes(s.key))} /> : <div className="chart-empty" style={{ height: 280 }}><Skeleton w="40%" /></div>}
+        {shown ? <LineChart bucket={bucket} series={statements.filter((s) => !hidden.includes(s.key))} /> : <div className="chart-empty" style={{ height: 280 }}><Skeleton w="40%" /></div>}
       </div>
 
       <div className="card" style={{ marginBottom: 14 }}>
@@ -388,7 +388,7 @@ export function StatsPage({ chains: offered, allChains = false }: { chains: Netw
           <div className="section-label" style={{ margin: 0 }}>Projects per {bucket}{cumulative ? ", cumulative" : ""}</div>
           {growth && <span className="t3 small"><b className="num">{growth.projects[0].count.toLocaleString("en-US")}</b> new in this window</span>}
         </div>
-        {growth ? <LineChart series={growth.projects} /> : <div className="chart-empty" style={{ height: 280 }}><Skeleton w="40%" /></div>}
+        {growth ? <LineChart bucket={bucket} series={growth.projects} /> : <div className="chart-empty" style={{ height: 280 }}><Skeleton w="40%" /></div>}
         <p className="hint" style={{ margin: "8px 0 0" }}>A project is a collection or address that agents are bound to. It counts in the {bucket} its first agent appeared.</p>
       </div>
 
@@ -403,7 +403,7 @@ export function StatsPage({ chains: offered, allChains = false }: { chains: Netw
             </span>
           )}
         </div>
-        {growth ? <LineChart series={growth.wallets} /> : <div className="chart-empty" style={{ height: 280 }}><Skeleton w="40%" /></div>}
+        {growth ? <LineChart bucket={bucket} series={growth.wallets} /> : <div className="chart-empty" style={{ height: 280 }}><Skeleton w="40%" /></div>}
         <p className="hint" style={{ margin: "8px 0 0" }}>
           A wallet is any address that registered an agent or left a star, rating or review. New is its first time. Active is any {bucket} it did something.
           {chains.length > 1 && " A wallet on two chains counts on each."}
@@ -421,7 +421,7 @@ export function StatsPage({ chains: offered, allChains = false }: { chains: Netw
             </span>
           )}
         </div>
-        {growth ? <LineChart series={growth.operating} /> : <div className="chart-empty" style={{ height: 280 }}><Skeleton w="40%" /></div>}
+        {growth ? <LineChart bucket={bucket} series={growth.operating} /> : <div className="chart-empty" style={{ height: 280 }}><Skeleton w="40%" /></div>}
         <p className="hint" style={{ margin: "8px 0 0" }}>
           An operating wallet is the address an agent signs with. It counts when a profile first names one. It's verified once that wallet points back at the profile, and counts in the {bucket} that first happened.
         </p>
