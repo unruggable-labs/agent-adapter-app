@@ -554,7 +554,7 @@ interface Counted {
 const CREATES = new Set(CREATING);
 const LINKS = new Set(WALLET_LINKS);
 /** Metrics that count distinct things, not rows. */
-const DISTINCT = new Set<Metric>(["identities", "claims", "references", "attesters", "active", "activeUsers"]);
+const DISTINCT = new Set<Metric>(["identities", "claims", "references", "attesters", "operatingWallets", "verifiedWallets", "active", "activeUsers"]);
 
 /**
  * The event log's facts, in memory, in log order, and each metric's rows worked out from them
