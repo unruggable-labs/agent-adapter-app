@@ -148,6 +148,10 @@ describe("stats", () => {
     expect(daily("operatingWallets")).toEqual([1, 1, 1, 0]);
     expect(daily("verifiedWallets")).toEqual([0, 1, 0, 1]);
     expect(daily("verifiedWallets", PUNKS)).toEqual([0, 1, 0, 0]);
+    // And a project at a time, in the projects table: one of PUNKS's profiles, one of OTHER's.
+    const rows = projects(db, store, views, { window: win(-5, 60), limit: 50, offset: 0 }).items;
+    expect(Object.fromEntries(rows.map((r) => [r.address, r.verifiedWallets]))).toMatchObject({ [PUNKS]: 1, [OTHER]: 1 });
+    expect(projects(db, store, views, { window: win(-5, 60), limit: 50, offset: 0, sort: "verifiedWallets" }).items[0].verifiedWallets).toBe(1);
     expect(facts.events).toBe((db.prepare("SELECT COUNT(*) AS n FROM events").get() as { n: number }).n);
     const windows = [win(0, 6), win(3, 4), win(-5, 60), win(9, 14), { from: T0 + 3601, to: T0 + 4 * DAY + 3600 }, win(100, 130)];
     const noSplit = new Set(["projects", "users"]); // the SQL has no project column for these two
@@ -240,7 +244,7 @@ describe("stats", () => {
     for (const dir of ["asc", "desc"] as const)
       expect(projects(log.connection, store, views, { window: win(0, 10), sort: "ratingAverage", dir, limit: 10, offset: 0 }).items.map((r) => r.address)).toEqual([PUNKS, OTHER]);
     const csv = projectsCsv(all.items);
-    expect(csv.split("\n")[0]).toBe("address,name,standards,identities,registered,attestations,attesters,ratingAverage,ratings,stars,firstSeen,lastEvent,trustVerdict,website");
+    expect(csv.split("\n")[0]).toBe("address,name,standards,identities,registered,attestations,attesters,ratingAverage,ratings,stars,firstSeen,lastEvent,trustVerdict,website,verifiedWallets");
     expect(csv).toContain(`${PUNKS},,ERC721,3,0,2,2,80,1,0,`);
   });
 

@@ -408,6 +408,8 @@ export interface ProjectRow {
   registered: number;
   attestations: number;
   attesters: number;
+  /** Its profiles whose operating wallet pointed back. */
+  verifiedWallets: number;
   ratingAverage: number | null;
   ratings: number;
   stars: number;

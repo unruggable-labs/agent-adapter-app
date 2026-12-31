@@ -305,6 +305,8 @@ export interface ProjectRow {
   registered: number;
   attestations: number;
   attesters: number;
+  /** Its profiles whose operating wallet pointed back: the link was made both ways, at some time. */
+  verifiedWallets: number;
   ratingAverage: number | null;
   ratings: number;
   stars: number;
@@ -347,6 +349,7 @@ interface ProjectCounts {
   counts: { address: Address; identities: number; first_seen: number | null; last_event: number | null }[];
   registered: Map<Address, number>;
   statements: Map<Address, { n: number; attesters: number }>;
+  verified: Map<Address, number>;
   lastAny: Map<Address, number | null>;
 }
 
@@ -368,10 +371,13 @@ function projectCountsSql(db: DatabaseSync): ProjectCounts {
   const lastAny = new Map(
     (db.prepare(`SELECT COALESCE(e.bound_address, p.bound_address) AS address, MAX(b.timestamp) AS last FROM events e LEFT JOIN ${BOUND_OF} p ON p.ubid = e.ubid JOIN blocks b ON b.number = e.block_number WHERE COALESCE(e.bound_address, p.bound_address) IS NOT NULL GROUP BY address`).all() as { address: Address; last: number | null }[]).map((r) => [r.address, r.last]),
   );
-  return { counts, registered, statements, lastAny };
+  const verified = new Map(
+    (db.prepare(`SELECT e.bound_address AS address, COUNT(DISTINCT e.ubid) AS n FROM ${VERIFIED} c JOIN events e ON e.ubid = c.ubid AND e.event_name IN (${list(WALLET_SIDES)}) WHERE e.bound_address IS NOT NULL GROUP BY e.bound_address`).all() as { address: Address; n: number }[]).map((r) => [r.address, r.n]),
+  );
+  return { counts, registered, statements, verified, lastAny };
 }
 
-function projectsFrom({ counts, registered, statements, lastAny }: ProjectCounts, store: StoreView, views: ViewReader, q: ProjectsQuery): { items: ProjectRow[]; total: number; offset: number; limit: number } {
+function projectsFrom({ counts, registered, statements, verified, lastAny }: ProjectCounts, store: StoreView, views: ViewReader, q: ProjectsQuery): { items: ProjectRow[]; total: number; offset: number; limit: number } {
 
   // From the store: standards, and reputation for the identities that have any statement.
   const byProject = new Map<Address, { standards: Set<string>; ubids: Hex[]; sample: Hex }>();
@@ -414,6 +420,7 @@ function projectsFrom({ counts, registered, statements, lastAny }: ProjectCounts
       registered: registered.get(c.address) ?? 0,
       attestations: s?.n ?? 0,
       attesters: s?.attesters ?? 0,
+      verifiedWallets: verified.get(c.address) ?? 0,
       ratingAverage: ratings ? ratingSum / ratings : null,
       ratings,
       stars,
@@ -447,7 +454,7 @@ function projectsFrom({ counts, registered, statements, lastAny }: ProjectCounts
 
 /** The projects table as CSV, one line per row, for a spreadsheet. */
 export function projectsCsv(rows: ProjectRow[]): string {
-  const cols: (keyof ProjectRow)[] = ["address", "name", "standards", "identities", "registered", "attestations", "attesters", "ratingAverage", "ratings", "stars", "firstSeen", "lastEvent", "trustVerdict", "website"];
+  const cols: (keyof ProjectRow)[] = ["address", "name", "standards", "identities", "registered", "attestations", "attesters", "ratingAverage", "ratings", "stars", "firstSeen", "lastEvent", "trustVerdict", "website", "verifiedWallets"];
   const cell = (v: unknown) => {
     const s = Array.isArray(v) ? v.join("|") : v === null || v === undefined ? "" : String(v);
     return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
@@ -589,6 +596,27 @@ export class Facts {
     return first;
   }
 
+  /** `VERIFIED`: each profile whose operating wallet pointed back, and the block the link first held both ways. */
+  private verifiedAt(): Map<string, number> {
+    // Each side's first block per profile and wallet; a pair with both is verified from the later one.
+    const named = new Map<string, number>();
+    const pointed = new Map<string, number>();
+    for (const r of this.rows) {
+      if (r.ubid === null) continue;
+      if (r.name === "CounterfactualAgentWalletSet" && !named.has(`${r.ubid}|${r.wallet}`)) named.set(`${r.ubid}|${r.wallet}`, r.number);
+      if (r.name === "WalletUBIDSet" && r.actor !== null && !pointed.has(`${r.ubid}|${r.actor}`)) pointed.set(`${r.ubid}|${r.actor}`, r.number);
+    }
+    const at = new Map<string, number>();
+    for (const [pair, n] of named) {
+      const back = pointed.get(pair);
+      if (back === undefined) continue;
+      const ubid = pair.slice(0, pair.indexOf("|"));
+      const both = Math.max(n, back);
+      if (!at.has(ubid) || both < at.get(ubid)!) at.set(ubid, both);
+    }
+    return at;
+  }
+
   /** The rows a metric counts, each joined to its block: `metricSql`, row for row. */
   private of(metric: Metric): Counted[] {
     const had = this.counted.get(metric);
@@ -633,22 +661,7 @@ export class Facts {
         firsts((r) => r.name === "CounterfactualAgentWalletSet", (r) => r.bound);
         break;
       case "verifiedWallets": {
-        // Each side's first block per profile and wallet; a pair with both is verified from the later one.
-        const named = new Map<string, number>();
-        const pointed = new Map<string, number>();
-        for (const r of this.rows) {
-          if (r.ubid === null) continue;
-          if (r.name === "CounterfactualAgentWalletSet" && !named.has(`${r.ubid}|${r.wallet}`)) named.set(`${r.ubid}|${r.wallet}`, r.number);
-          if (r.name === "WalletUBIDSet" && r.actor !== null && !pointed.has(`${r.ubid}|${r.actor}`)) pointed.set(`${r.ubid}|${r.actor}`, r.number);
-        }
-        const at = new Map<string, number>();
-        for (const [pair, n] of named) {
-          const back = pointed.get(pair);
-          if (back === undefined) continue;
-          const ubid = pair.slice(0, pair.indexOf("|"));
-          const both = Math.max(n, back);
-          if (!at.has(ubid) || both < at.get(ubid)!) at.set(ubid, both);
-        }
+        const at = this.verifiedAt();
         for (const r of this.rows) if (r.ubid !== null && at.get(r.ubid) === r.number && (r.name === "CounterfactualAgentWalletSet" || r.name === "WalletUBIDSet") && joined(r)) out.push({ ts: r.ts, one: r.ubid, project: r.bound });
         break;
       }
@@ -761,8 +774,15 @@ export class Facts {
     const registered = new Map<string, Set<string>>();
     const stated = new Map<string, { n: number; actors: Set<string> }>();
     const lastAny = new Map<string, number | null>();
+    const verifiedAt = this.verifiedAt();
+    const verified = new Map<string, Set<string>>();
     for (const r of this.rows) {
       const under = r.ubid === null ? undefined : this.boundOf.get(r.ubid);
+      if (r.bound !== null && r.ubid !== null && (r.name === "CounterfactualAgentWalletSet" || r.name === "WalletUBIDSet") && verifiedAt.has(r.ubid)) {
+        const set = verified.get(r.bound) ?? new Set<string>();
+        set.add(r.ubid);
+        verified.set(r.bound, set);
+      }
       if (r.bound !== null && CREATES.has(r.name) && r.block) {
         const c = created.get(r.bound) ?? { ubids: new Set<string>(), first: null, last: null };
         if (r.ubid !== null) c.ubids.add(r.ubid);
@@ -789,6 +809,7 @@ export class Facts {
       counts: [...created].sort(([a], [b]) => (a < b ? -1 : 1)).map(([address, c]) => ({ address: address as Address, identities: c.ubids.size, first_seen: c.first, last_event: c.last })),
       registered: new Map([...registered].map(([a, set]) => [a as Address, set.size])),
       statements: new Map([...stated].map(([a, s]) => [a as Address, { n: s.n, attesters: s.actors.size }])),
+      verified: new Map([...verified].map(([a, set]) => [a as Address, set.size])),
       lastAny: lastAny as Map<Address, number | null>,
     };
     return this.made;

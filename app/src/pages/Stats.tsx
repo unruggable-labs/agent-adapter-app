@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { ChartLegend, LineChart, type ChartSeries } from "../components/chart";
 import { ChainIcon } from "../components/chains";
 import { Empty, EventDate, MultiSelect, Pager, Skeleton, SkeletonRows, StandardBadge, Tip } from "../components/ui";
@@ -472,7 +472,7 @@ function Tile({ label, tip, figure, loading, href }: { href?: string; label: str
   );
 }
 
-type SortKey = "name" | "identities" | "registered" | "attestations" | "ratingAverage" | "stars" | "firstSeen" | "lastEvent";
+type SortKey = "name" | "identities" | "registered" | "verifiedWallets" | "attestations" | "ratingAverage" | "stars" | "firstSeen" | "lastEvent";
 
 /** The two ways an identity exists. A tick means the project has identities of that kind; both ticked means it has both. */
 type RegistrationKind = "counterfactual" | "registered";
@@ -511,7 +511,7 @@ function ProjectsTable({ rows, allChains, window, compare, onToggleCompare }: { 
     });
   }, [rows, standards, registration.join(","), active, q, sort, dir, window.from]);
 
-  const head = (key: SortKey, label: string, cls = "") => (
+  const head = (key: SortKey, label: ReactNode, cls = "") => (
     <th className={cls}>
       <button className={`th-sort${sort === key ? " is-on" : ""}`} onClick={() => (sort === key ? setDir(dir === "asc" ? "desc" : "asc") : (setSort(key), setDir(key === "name" ? "asc" : "desc")))}>
         {label}{sort === key && <span aria-hidden> {dir === "asc" ? "↑" : "↓"}</span>}
@@ -520,7 +520,7 @@ function ProjectsTable({ rows, allChains, window, compare, onToggleCompare }: { 
   );
 
   function exportCsv() {
-    const cols = ["chain", "address", "name", "standards", "identities", "registered", "attestations", "attesters", "ratingAverage", "ratings", "stars", "firstSeen", "lastEvent", "trustVerdict", "website"] as const;
+    const cols = ["chain", "address", "name", "standards", "identities", "registered", "attestations", "attesters", "ratingAverage", "ratings", "stars", "firstSeen", "lastEvent", "trustVerdict", "website", "verifiedWallets"] as const;
     const cell = (v: unknown) => {
       const s = Array.isArray(v) ? v.join("|") : v === null || v === undefined ? "" : String(v);
       return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
@@ -563,6 +563,7 @@ function ProjectsTable({ rows, allChains, window, compare, onToggleCompare }: { 
               <th>Standard</th>
               {head("identities", "Identities", "td-right")}
               {head("registered", "Registered", "td-right")}
+              {head("verifiedWallets", <Tip tip="Agents whose operating wallet is verified both ways: the profile names the wallet and the wallet points back.">Verified wallets</Tip>, "td-right")}
               {head("attestations", "Attestations", "td-right")}
               {head("ratingAverage", "Rating", "td-right")}
               {head("stars", "Stars", "td-right")}
@@ -597,6 +598,7 @@ function ProjectsTable({ rows, allChains, window, compare, onToggleCompare }: { 
                   <td><span className="row wrap" style={{ gap: 4 }}>{r.standards.map((s) => <StandardBadge key={s} name={s} />)}</span></td>
                   <td className="td-right num">{r.identities.toLocaleString("en-US")}</td>
                   <td className="td-right num">{r.registered.toLocaleString("en-US")}{r.identities > 0 && <span className="t3 small"> · {Math.round((r.registered / r.identities) * 100)}%</span>}</td>
+                  <td className="td-right num">{r.verifiedWallets ? <>{fmt(r.verifiedWallets)}{r.identities > 0 && <span className="t3 small"> · {r.verifiedWallets / r.identities < 0.005 ? "<1%" : `${Math.round((r.verifiedWallets / r.identities) * 100)}%`}</span>}</> : <span className="t3">0</span>}</td>
                   <td className="td-right num">{r.attestations.toLocaleString("en-US")}{r.attesters > 0 && <span className="t3 small"> · {fmt(r.attesters)} {r.attesters === 1 ? "attester" : "attesters"}</span>}</td>
                   <td className="td-right num">{r.ratingAverage === null ? <span className="t3">—</span> : <>{Math.round(r.ratingAverage)}<span className="t3 small"> · {fmt(r.ratings)}</span></>}</td>
                   <td className="td-right num">{r.stars ? fmt(r.stars) : <span className="t3">0</span>}</td>
@@ -605,8 +607,8 @@ function ProjectsTable({ rows, allChains, window, compare, onToggleCompare }: { 
                 </tr>
               );
             })}
-            {!rows && <SkeletonRows widths={Array.from({ length: allChains ? 11 : 10 }, (_, i) => (i === 0 ? 70 : 45))} rows={6} />}
-            {rows && shown.length === 0 && <tr className="is-static"><td colSpan={allChains ? 11 : 10}><Empty kind={rows.length === 0 ? "none" : "search"}>{rows.length === 0 ? "No projects yet." : "Nothing matches these filters."}</Empty></td></tr>}
+            {!rows && <SkeletonRows widths={Array.from({ length: allChains ? 12 : 11 }, (_, i) => (i === 0 ? 70 : 45))} rows={6} />}
+            {rows && shown.length === 0 && <tr className="is-static"><td colSpan={allChains ? 12 : 11}><Empty kind={rows.length === 0 ? "none" : "search"}>{rows.length === 0 ? "No projects yet." : "Nothing matches these filters."}</Empty></td></tr>}
           </tbody>
         </table>
       </div>
